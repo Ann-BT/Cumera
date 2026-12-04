@@ -64,6 +64,8 @@ _target = get_target_info(config)
 _svc = get_service_ports(config)
 
 DUT_IP         = _target["ip"]
+DUT_MODEL      = str(_target.get("model", "")).lower()
+IS_AXIS        = "axis" in DUT_MODEL
 DUT_USER       = _target["username"]
 DUT_PASS       = _target["password"]
 SSH_USER       = _target.get("ssh_username", DUT_USER)
@@ -112,7 +114,7 @@ def _record(proto: str, success: bool, latency_ms: float, error: str = "") -> No
 # ---------------------------------------------------------------------------
 
 def _tls_worker(target_ip: str, port: int, timeout: float) -> ConnResult:
-    """HTTPS/TLS: open TLS socket, send HEAD /, check response."""
+    """HTTPS/TLS: open TLS socket, send GET request, check HTTP response."""
     t0 = time.monotonic()
     try:
         ctx = ssl.create_default_context()
@@ -121,8 +123,9 @@ def _tls_worker(target_ip: str, port: int, timeout: float) -> ConnResult:
         with socket.create_connection((target_ip, port), timeout=timeout) as raw:
             with ctx.wrap_socket(raw, server_hostname=target_ip) as s:
                 creds = base64.b64encode(f"{DUT_USER}:{DUT_PASS}".encode()).decode()
+                req_path = "/axis-cgi/param.cgi?action=list&group=Properties.Firmware" if IS_AXIS else "/"
                 req = (
-                    f"GET /axis-cgi/param.cgi?action=list&group=Properties.Firmware HTTP/1.1\r\n"
+                    f"GET {req_path} HTTP/1.1\r\n"
                     f"Host: {target_ip}\r\n"
                     f"Authorization: Basic {creds}\r\n"
                     f"Connection: close\r\n\r\n"
@@ -136,7 +139,10 @@ def _tls_worker(target_ip: str, port: int, timeout: float) -> ConnResult:
                     resp += chunk
                     if b"\r\n\r\n" in resp:
                         break
-        ok = resp.startswith(b"HTTP/") and (b" 200 " in resp[:20] or b" 401 " in resp[:20] or b" 204 " in resp[:20])
+        status_line = resp.split(b"\r\n", 1)[0]
+        ok = resp.startswith(b"HTTP/") and any(
+            code in status_line for code in (b" 200 ", b" 204 ", b" 301 ", b" 302 ", b" 401 ", b" 403 ", b" 404 ")
+        )
         lat = (time.monotonic() - t0) * 1000
         return ConnResult("TLS/HTTPS", ok, lat, "" if ok else resp[:40].decode(errors="replace"))
     except Exception as e:
@@ -193,29 +199,54 @@ def _rtsp_worker(target_ip: str, port: int, path: str, use_tls: bool, timeout: f
         else:
             sock = raw
 
-        url = f"{'rtsps' if use_tls else 'rtsp'}://{target_ip}:{port}{path}"
-        creds = base64.b64encode(f"{DUT_USER}:{DUT_PASS}".encode()).decode()
-        req = (
-            f"OPTIONS {url} RTSP/1.0\r\n"
-            f"CSeq: 1\r\n"
-            f"Authorization: Basic {creds}\r\n"
-            f"User-Agent: MassReconnectTester/1.0\r\n"
-            f"\r\n"
-        )
-        sock.sendall(req.encode())
-        resp = b""
-        sock.settimeout(timeout)
-        while True:
-            chunk = sock.recv(512)
-            if not chunk:
-                break
-            resp += chunk
-            if b"\r\n\r\n" in resp:
-                break
-        sock.close()
-        ok = resp.startswith(b"RTSP/1.0") and (
-            b" 200 " in resp[:20] or b" 401 " in resp[:20] or b" 403 " in resp[:20]
-        )
+        if use_tls and port == HTTPS_PORT:
+            cookie = f"tun_{random.randint(100000, 999999)}"
+            req = (
+                f"GET {path} HTTP/1.0\r\n"
+                f"Host: {target_ip}\r\n"
+                f"x-sessioncookie: {cookie}\r\n"
+                f"Accept: application/x-rtsp-tunnelled\r\n"
+                f"Pragma: no-cache\r\n"
+                f"Cache-Control: no-cache\r\n\r\n"
+            )
+            sock.sendall(req.encode())
+            resp = b""
+            sock.settimeout(timeout)
+            while True:
+                chunk = sock.recv(512)
+                if not chunk:
+                    break
+                resp += chunk
+                if b"\r\n\r\n" in resp:
+                    break
+            sock.close()
+            ok = resp.startswith(b"HTTP/") and (
+                b" 200 " in resp[:20] or b" 401 " in resp[:20] or b" 403 " in resp[:20]
+            )
+        else:
+            url = f"{'rtsps' if use_tls else 'rtsp'}://{target_ip}:{port}{path}"
+            creds = base64.b64encode(f"{DUT_USER}:{DUT_PASS}".encode()).decode()
+            req = (
+                f"OPTIONS {url} RTSP/1.0\r\n"
+                f"CSeq: 1\r\n"
+                f"Authorization: Basic {creds}\r\n"
+                f"User-Agent: MassReconnectTester/1.0\r\n"
+                f"\r\n"
+            )
+            sock.sendall(req.encode())
+            resp = b""
+            sock.settimeout(timeout)
+            while True:
+                chunk = sock.recv(512)
+                if not chunk:
+                    break
+                resp += chunk
+                if b"\r\n\r\n" in resp:
+                    break
+            sock.close()
+            ok = resp.startswith(b"RTSP/1.0") and (
+                b" 200 " in resp[:20] or b" 401 " in resp[:20] or b" 403 " in resp[:20]
+            )
         lat = (time.monotonic() - t0) * 1000
         return ConnResult(proto_name, ok, lat, "" if ok else resp[:40].decode(errors="replace"))
     except Exception as e:
@@ -592,6 +623,9 @@ Examples:
                         help="JSON output file path (optional, auto-named if omitted)")
     parser.add_argument("--no-pcap",     action="store_true", help="Skip PCAP capture prompt")
     args = parser.parse_args()
+    if args.timeout <= 0:
+        console.print("[yellow][!] Timeout <= 0 đưa socket về non-blocking (Errno 115). Tự động đặt lại timeout = 5.0s.[/yellow]")
+        args.timeout = 5.0
 
     protos = [p.strip().lower() for p in args.proto.split(",") if p.strip().lower() in PROTO_DISPATCH]
     if not protos:

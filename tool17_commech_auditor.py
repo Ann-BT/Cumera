@@ -275,8 +275,82 @@ def get_server_ssl_context():
                 encryption_algorithm=serialization.NoEncryption()
             ))
 
+    # Chứng chỉ ECDSA P-256 bổ sung: baseline khai báo của Dahua (xem
+    # profiles/dahua_hdw1539da.json -> tls_ciphers_declared) CHỈ liệt kê cipher suite
+    # ECDHE-ECDSA. Nếu server chỉ nạp cert RSA, camera có thể không tìm được cipher
+    # chung để đàm phán và bắt tay sẽ thất bại/treo thay vì lỗi rõ ràng. Nạp thêm cert
+    # ECDSA để SSLContext có thể phục vụ cả 2 nhóm cipher.
+    ecdsa_cert_path = os.path.join(TOOLKIT_DIR, "syslog_ca_ecdsa.crt")
+    ecdsa_key_path = os.path.join(TOOLKIT_DIR, "syslog_ca_ecdsa.key")
+    ecdsa_need_regen = not (os.path.exists(ecdsa_cert_path) and os.path.exists(ecdsa_key_path))
+    if not ecdsa_need_regen:
+        try:
+            from cryptography import x509 as _x509
+            with open(ecdsa_cert_path, "rb") as f:
+                existing_ec_cert = _x509.load_pem_x509_certificate(f.read())
+            san = existing_ec_cert.extensions.get_extension_for_class(_x509.SubjectAlternativeName).value
+            ip_strs = {str(ip) for ip in san.get_values_for_type(_x509.IPAddress)}
+            if HOST_IP not in ip_strs:
+                ecdsa_need_regen = True
+        except Exception:
+            ecdsa_need_regen = True
+
+    if ecdsa_need_regen:
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        import ipaddress
+
+        ec_key = ec.generate_private_key(ec.SECP256R1())
+        ec_subject = x509.Name([
+            x509.NameAttribute(NameOID.COMMON_NAME, HOST_IP),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "QCVN 11 Test Authority (ECDSA)"),
+        ])
+        ec_cert = (
+            x509.CertificateBuilder()
+            .subject_name(ec_subject)
+            .issuer_name(ec_subject)
+            .public_key(ec_key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(datetime.now(timezone.utc) - timedelta(days=1))
+            .not_valid_after(datetime.now(timezone.utc) + timedelta(days=3650))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .add_extension(
+                x509.KeyUsage(
+                    digital_signature=True, content_commitment=False, key_encipherment=False,
+                    data_encipherment=False, key_agreement=True, key_cert_sign=True, crl_sign=True,
+                    encipher_only=False, decipher_only=False,
+                ),
+                critical=True,
+            )
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(ec_key.public_key()), critical=False)
+            .add_extension(
+                x509.SubjectAlternativeName([
+                    x509.IPAddress(ipaddress.ip_address(HOST_IP)),
+                    x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+                    x509.DNSName("localhost")
+                ]),
+                critical=False,
+            )
+            .sign(ec_key, hashes.SHA256())
+        )
+        with open(ecdsa_cert_path, "wb") as f:
+            f.write(ec_cert.public_bytes(serialization.Encoding.PEM))
+        with open(ecdsa_key_path, "wb") as f:
+            f.write(ec_key.private_bytes(
+                encoding=serialization.Encoding.PEM,
+                format=serialization.PrivateFormat.TraditionalOpenSSL,
+                encryption_algorithm=serialization.NoEncryption()
+            ))
+
     ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
+    try:
+        ctx.load_cert_chain(certfile=ecdsa_cert_path, keyfile=ecdsa_key_path)
+    except Exception as e:
+        console.print(f"[yellow][!] Không nạp được chứng chỉ ECDSA bổ sung ({e}) — chỉ phục vụ cipher RSA.[/yellow]")
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
     try:
@@ -337,6 +411,18 @@ def _accept_dut_client(sock: socket.socket, port: int, timeout: float = 3.0) -> 
     return conn, peer_ip
 
 
+def _wrap_tls_server(ctx: ssl.SSLContext, conn: socket.socket, handshake_timeout: float = 15.0):
+    """Bọc TLS phía server với timeout bắt tay RIÊNG, rộng hơn timeout accept TCP mặc định.
+
+    Chứng chỉ test server dùng khoá RSA-4096 (xem get_server_ssl_context); nhiều camera
+    nhúng có CPU yếu, không tăng tốc phần cứng crypto, nên bắt tay TLS với khoá RSA-4096
+    có thể mất hơn vài giây — nếu vẫn dùng timeout 3s kế thừa từ _accept_dut_client, tool
+    sẽ báo "handshake operation timed out" giả dù camera vẫn đang bắt tay bình thường.
+    """
+    conn.settimeout(handshake_timeout)
+    return ctx.wrap_socket(conn, server_side=True)
+
+
 def test_tls_downgrade(host: str, port: int) -> Tuple[bool, str]:
     """Kiểm tra tấn công hạ cấp TLS: Gửi Client Hello thực tế ép bắt tay với TLS 1.0 và TLS 1.1."""
     rejected_versions = []
@@ -374,7 +460,13 @@ def test_tls_downgrade(host: str, port: int) -> Tuple[bool, str]:
 def test_ssh_downgrade(host: str, port: int = 22) -> Tuple[bool, str]:
     """Kiểm tra tấn công hạ cấp SSH: Ép handshake với thuật toán yếu 3des-cbc."""
     try:
-        t = paramiko.Transport((host, port))
+        # Tạo socket riêng với timeout tường minh trước khi giao cho Transport — dùng
+        # Transport((host, port)) trực tiếp sẽ tự connect() mà KHÔNG có timeout, có thể
+        # treo lâu nếu cổng bị lọc/không phản hồi.
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(3.0)
+        sock.connect((host, port))
+        t = paramiko.Transport(sock)
         opts = t.get_security_options()
         opts.ciphers = ('3des-cbc',)
         t.start_client(timeout=3.0)
@@ -710,14 +802,22 @@ def audit_commech_2_ssh(wait_sec: float = 3.0) -> Dict[str, Any]:
         ciphers_supported = list(sec_opts.ciphers)
         kex_supported = list(sec_opts.kex)
 
-        # Xác thực SSH và mở kênh thực thi lệnh để tạo đầy đủ lưu lượng phiên SSH trong PCAP
+        # Xác thực SSH và mở kênh thực thi lệnh để tạo đầy đủ lưu lượng phiên SSH trong PCAP.
+        # Một số SSH server nhúng trên camera không trả exit-status chuẩn sau exec_command,
+        # khiến recv_exit_status() treo vô thời hạn nếu không đặt timeout trên channel.
         try:
             t.auth_password(SSH_USER, SSH_PASS)
             if t.is_authenticated():
-                chan = t.open_session()
+                chan = t.open_session(timeout=5.0)
+                chan.settimeout(5.0)
                 chan.exec_command("uname -a")
-                chan.recv_exit_status()
+                try:
+                    chan.recv_exit_status()
+                except socket.timeout:
+                    console.print("[yellow][!] DUT không trả exit-status sau exec_command trong 5s — bỏ qua, không ảnh hưởng tới kết quả đo kiểm cipher/KEX.[/yellow]")
                 chan.close()
+        except socket.timeout:
+            console.print("[yellow][!] Timeout khi xác thực/exec SSH — bỏ qua bước tạo lưu lượng phiên, vẫn giữ kết quả banner/cipher đã thu được.[/yellow]")
         except Exception:
             pass
 
@@ -1824,7 +1924,7 @@ def audit_commech_5_mqtt(wait_sec: float = 20.0, record_pcap: bool = True, forev
                     continue
                 c.settimeout(3.0)
                 try:
-                    with server_ctx.wrap_socket(c, server_side=True) as ssock:
+                    with _wrap_tls_server(server_ctx, c) as ssock:
                         pkt = ssock.recv(1024)
                         if _is_mqtt_connect_packet(pkt):
                             ssock.sendall(b"\x20\x02\x00\x00")  # CONNACK
@@ -1848,7 +1948,7 @@ def audit_commech_5_mqtt(wait_sec: float = 20.0, record_pcap: bool = True, forev
                     continue
                 c, peer_ip = accepted
                 try:
-                    with server_ctx.wrap_socket(c, server_side=True) as ssock:
+                    with _wrap_tls_server(server_ctx, c) as ssock:
                         is_ws, payload = _try_ws_handshake_and_read(ssock, default_proto="mqtt")
                         if is_ws and _is_mqtt_connect_packet(payload):
                             connack = b"\x20\x02\x00\x00"
@@ -2060,7 +2160,7 @@ def audit_commech_6_syslog(wait_sec: float = 15.0, auto_trigger: bool = False, r
                     continue
                 c, peer_ip = accepted
                 try:
-                    with server_ctx.wrap_socket(c, server_side=True) as ssock:
+                    with _wrap_tls_server(server_ctx, c) as ssock:
                         ver = ssock.version()
                         cipher = ssock.cipher()[0] if ssock.cipher() else "N/A"
                         ssock.settimeout(0.45)
@@ -2291,7 +2391,7 @@ def audit_commech_8_smtp(wait_sec: float = 15.0, auto_trigger: bool = False, rec
                     if not forever:
                         break
                 try:
-                    with server_ctx.wrap_socket(c, server_side=True) as ssock:
+                    with _wrap_tls_server(server_ctx, c) as ssock:
                         captured_tls = _serve_smtp_session(ssock, send_greeting=True)
                         captured_tls["port"] = SMTPS_PORT
                         console.print(f"\n    [bold green][+] Nhận Email gửi qua SMTPS cổng 465 từ {peer_ip} ({captured_tls.get('version')} / {captured_tls.get('cipher')})[/bold green]")
@@ -2318,7 +2418,7 @@ def audit_commech_8_smtp(wait_sec: float = 15.0, auto_trigger: bool = False, rec
                     data2 = c.recv(1024)
                     if b"STARTTLS" in data2.upper():
                         c.sendall(b"220 2.0.0 Ready to start TLS\r\n")
-                        with server_ctx.wrap_socket(c, server_side=True) as ssock:
+                        with _wrap_tls_server(server_ctx, c) as ssock:
                             captured_tls = _serve_smtp_session(ssock, send_greeting=False)
                             captured_tls["port"] = SMTP_STARTTLS_PORT
                             console.print(f"\n    [bold green][+] Nhận Email gửi qua SMTP STARTTLS cổng 587 từ {peer_ip} ({captured_tls.get('version')} / {captured_tls.get('cipher')})[/bold green]")
@@ -2736,7 +2836,7 @@ def _serve_full_ftp_session(sock: socket.socket, is_tls: bool = False, server_ct
                     sock.sendall(b"234 AUTH TLS OK\r\n")
                     if server_ctx:
                         try:
-                            sock = server_ctx.wrap_socket(sock, server_side=True)
+                            sock = _wrap_tls_server(server_ctx, sock)
                             is_tls = True
                             buf = ""
                             info["is_tls"] = True
@@ -2847,7 +2947,7 @@ def _serve_full_ftp_session(sock: socket.socket, is_tls: bool = False, server_ct
                             d_conn.settimeout(3.5)
                             if is_tls and prot_level == "P" and server_ctx:
                                 try:
-                                    d_conn = server_ctx.wrap_socket(d_conn, server_side=True)
+                                    d_conn = _wrap_tls_server(server_ctx, d_conn)
                                 except Exception:
                                     pass
                             if cmd in ("LIST", "NLST", "MLSD"):
@@ -2990,7 +3090,7 @@ def audit_commech_ftps(wait_sec: float = 15.0, auto_trigger: bool = False, recor
                     continue
                 c, peer_ip = accepted
                 try:
-                    with server_ctx.wrap_socket(c, server_side=True) as ssock:
+                    with _wrap_tls_server(server_ctx, c) as ssock:
                         ssock.sendall(b"220 qcvn11-implicit-ftps Ready\r\n")
                         ftps_info = _serve_full_ftp_session(ssock, is_tls=True, server_ctx=server_ctx, peer_ip=peer_ip)
                         captured_ftps = {
@@ -3210,14 +3310,47 @@ def audit_commech_smtps(wait_sec: float = 15.0, auto_trigger: bool = False, reco
                     continue
                 c, peer_ip = accepted
                 try:
-                    with server_ctx.wrap_socket(c, server_side=True) as ssock:
-                        captured_tls = _serve_smtp_session(ssock, send_greeting=True)
-                        captured_tls["port"] = SMTPS_PORT
-                        console.print(f"\n    [bold green][+] Nhận Email gửi qua SMTPS cổng {SMTPS_PORT} từ {peer_ip} ({captured_tls.get('version')} / {captured_tls.get('cipher')})[/bold green]")
-                        if not forever:
-                            break
+                    # Một số camera (đã xác nhận với Dahua DH-IPC-HDW1539DA) KHÔNG triển khai
+                    # Implicit TLS chuẩn RFC 8314 trên cổng 465 — chúng kết nối rồi IM LẶNG chờ
+                    # server gửi banner "220" văn bản thuần trước (hành vi giống STARTTLS/587),
+                    # dẫn tới bế tắc 2 chiều nếu ta chờ ClientHello ngay. Peek trước 0.6s để phân
+                    # biệt: byte đầu 0x16 0x03 = TLS ClientHello thật -> wrap TLS ngay; ngược lại
+                    # -> gửi banner SMTP rõ, đọc EHLO, cho phép STARTTLS rồi mới nâng cấp TLS.
+                    peek = _peek_client_first(c, 0.6)
+                    if peek.startswith(b"\x16\x03"):
+                        with _wrap_tls_server(server_ctx, c) as ssock:
+                            captured_tls = _serve_smtp_session(ssock, send_greeting=True)
+                            captured_tls["port"] = SMTPS_PORT
+                            console.print(f"\n    [bold green][+] Nhận Email gửi qua SMTPS cổng {SMTPS_PORT} (Implicit TLS chuẩn) từ {peer_ip} ({captured_tls.get('version')} / {captured_tls.get('cipher')})[/bold green]")
+                            if not forever:
+                                break
+                    else:
+                        c.sendall(b"220 qcvn11-testmail ESMTP Ready\r\n")
+                        ehlo = c.recv(1024)
+                        c.sendall(b"250-localhost\r\n250-STARTTLS\r\n250 OK\r\n")
+                        data2 = c.recv(1024)
+                        if b"STARTTLS" in data2.upper():
+                            c.sendall(b"220 2.0.0 Ready to start TLS\r\n")
+                            with _wrap_tls_server(server_ctx, c) as ssock:
+                                captured_tls = _serve_smtp_session(ssock, send_greeting=False)
+                                captured_tls["port"] = SMTPS_PORT
+                                captured_tls["note"] = "Cổng 465 nhưng camera dùng cơ chế STARTTLS-sau-banner thay vì Implicit TLS chuẩn RFC 8314"
+                                console.print(f"\n    [bold yellow][+] Nhận Email qua cổng {SMTPS_PORT} bằng STARTTLS-sau-banner (KHÔNG PHẢI Implicit TLS chuẩn) từ {peer_ip} ({captured_tls.get('version')} / {captured_tls.get('cipher')})[/bold yellow]")
+                            if not forever:
+                                break
+                        elif data2:
+                            c.sendall(b"250 2.1.0 OK\r\n")
+                            cmd0 = data2.decode("utf-8", errors="ignore").strip().split()[0] if data2.strip() else ehlo.decode("utf-8", errors="ignore").strip()
+                            console.print(f"\n    [bold red][!] Camera gửi lệnh '{cmd0}' qua cổng {SMTPS_PORT} mà KHÔNG mã hóa (không STARTTLS) — vi phạm yêu cầu bảo mật kênh SMTP![/bold red]")
+                            if not forever:
+                                break
                 except Exception as exc:
                     console.print(f"\n    [dim][!] Lỗi TLS SMTPS từ {peer_ip}: {exc}[/dim]")
+                finally:
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
                 continue
 
             console.print(f"    [dim]Đang chờ Camera ({DUT_IP}) gửi Email SMTPS tới {HOST_IP}:{SMTPS_PORT}... {remain_str}[/dim]", end="\r")
@@ -3278,7 +3411,14 @@ def audit_commech_11_o3c(wait_sec: float = 6.0) -> Dict[str, Any]:
     # Bắt các gói tin outbound ra ngoài mạng LAN
     bpf = f"ip src host {DUT_IP} and not ip dst net 192.168.0.0/16 and not ip dst net 10.0.0.0/8 and not ip dst net 172.16.0.0/12"
     pcap_proc, pcap_path = start_pcap_capture(DUT_IP, bpf, prefix="commech11_cloud")
-    time.sleep(wait_sec)
+    if kwargs.get("use_smartpss") or ("--smartpss" in sys.argv):
+        res["smartpss_lite"] = _launch_smartpss_lite()
+        if res["smartpss_lite"].get("launched"):
+            capture_wait = max(wait_sec, 30.0)
+            console.print(f"  [cyan]SmartPSS Lite đã khởi chạy — đang bắt gói tin cổng {tcp_port} trong {capture_wait:.0f}s...[/cyan]")
+            time.sleep(capture_wait)
+    else:
+        time.sleep(wait_sec)
     stop_pcap_capture(pcap_proc)
 
     res["pcap_file"] = pcap_path
@@ -3322,7 +3462,8 @@ def audit_commech_cms_port(port: Optional[int] = None, wait_sec: float = 3.0, re
     Thăm dò kết nối TLS 1.2/1.3, kiểm tra bảo vệ tính bí mật & toàn vẹn, chặn truyền rõ theo QCVN 11 Khoản 2.1.3 & 2.5.1.
     """
     cms_port = port or CMS_PORT
-    console.print(f"\n[*] Đang đo kiểm [bold cyan]ComMech-CMS: CMS Management Interface over TLS ({DUT_IP}:{cms_port})[/bold cyan]...")
+    from pkt_log import pkt_log
+    pkt_log(HOST_IP, f"{DUT_IP}:{cms_port}", "CMS-TLS", "PROBE", id="ComMech-CMS")
     res = {
         "id": "ComMech-CMS",
         "name": f"CMS Management over TLS ({cms_port}/tcp)",
@@ -3386,6 +3527,42 @@ def audit_commech_cms_port(port: Optional[int] = None, wait_sec: float = 3.0, re
     return res
 
 
+def _launch_smartpss_lite() -> Dict[str, Any]:
+    """Khởi chạy SmartPSS Lite (Wine) ở chế độ nền cho user desktop nếu đã cài đặt."""
+    import pwd
+    target_user = os.environ.get("SUDO_USER") or os.environ.get("USER") or "merlin"
+    try:
+        user_home = pwd.getpwnam(target_user).pw_dir
+    except KeyError:
+        user_home = "/home/merlin"
+    smartpss_bin = os.path.join(user_home, ".local", "bin", "smartpss-lite")
+    if not os.path.isfile(smartpss_bin):
+        return {"launched": False, "reason": f"Không tìm thấy {smartpss_bin}"}
+    try:
+        chk = subprocess.run(["pgrep", "-f", "SmartPSSLite.exe"], capture_output=True, text=True)
+        if chk.returncode == 0:
+            return {"launched": True, "already_running": True, "bin": smartpss_bin}
+        env = os.environ.copy()
+        env.setdefault("DISPLAY", ":0")
+        if os.geteuid() == 0 and target_user != "root":
+            pw = pwd.getpwnam(target_user)
+            env["HOME"] = user_home
+            env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{pw.pw_uid}")
+            cmd = ["sudo", "-u", target_user, "-E", smartpss_bin]
+        else:
+            cmd = [smartpss_bin]
+        subprocess.Popen(
+            cmd,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return {"launched": True, "already_running": False, "bin": smartpss_bin}
+    except Exception as e:
+        return {"launched": False, "reason": str(e)}
+
+
 def audit_commech_dahua_proprietary_tls(port: Optional[int] = None, wait_sec: float = 3.0, record_pcap: bool = True, forever: bool = False, **kwargs) -> Dict[str, Any]:
     """
     Đo kiểm ComMech-ProprietaryTLS: Giao thức độc quyền Dahua qua TLS (Port 443/tcp).
@@ -3393,7 +3570,8 @@ def audit_commech_dahua_proprietary_tls(port: Optional[int] = None, wait_sec: fl
     Bắt gói tin PCAP: commech-proprietary_tls.pcap
     """
     ptls_port = port or DAHUA_TLS_PORT
-    console.print(f"\n[*] Đang đo kiểm [bold cyan]ComMech-ProprietaryTLS: Dahua Proprietary over TLS ({DUT_IP}:{ptls_port})[/bold cyan]...")
+    from pkt_log import pkt_log
+    pkt_log(HOST_IP, f"{DUT_IP}:{ptls_port}", "DAHUA-TLS", "PROBE", id="ComMech-ProprietaryTLS")
     res = {
         "id": "ComMech-ProprietaryTLS",
         "name": f"Dahua Proprietary Protocol over TLS ({ptls_port}/tcp)",
@@ -3443,6 +3621,13 @@ def audit_commech_dahua_proprietary_tls(port: Optional[int] = None, wait_sec: fl
         res["downgrade_test"] = {"pass": downgrade_ok, "detail": downgrade_msg}
         res["status"] = "PASS" if (downgrade_ok and tls_ver in ["TLSv1.2", "TLSv1.3"]) else ("WARN" if handshake_ok else "FAIL")
 
+        if kwargs.get("use_smartpss") or ("--smartpss" in sys.argv):
+            res["smartpss_lite"] = _launch_smartpss_lite()
+            if res["smartpss_lite"].get("launched"):
+                capture_wait = max(wait_sec, 30.0)
+                console.print(f"  [cyan]SmartPSS Lite đã khởi chạy — đang bắt gói tin cổng {ptls_port} trong {capture_wait:.0f}s...[/cyan]")
+                time.sleep(capture_wait)
+
     except Exception as e:
         res["status"] = "FAIL"
         res["error"] = str(e)
@@ -3460,17 +3645,23 @@ def audit_commech_dahua_proprietary_tls(port: Optional[int] = None, wait_sec: fl
 
 def audit_commech_dahua_proprietary_tcp(port: Optional[int] = None, wait_sec: float = 3.0, record_pcap: bool = True, forever: bool = False, **kwargs) -> Dict[str, Any]:
     """
-    Đo kiểm ComMech-Proprietary: Giao thức Dahua Private SDK TCP (Port 37777/tcp).
+    Đo kiểm ComMech-Proprietary: Giao thức TCP độc quyền của hãng (vd NVR/VMS quản lý DUT).
     Theo IXIT 11: Mặc định TẮT (Disabled), nếu bật thì yêu cầu xác thực và không lộ lọt truyền rõ thông tin nhạy cảm.
     Bắt gói tin PCAP: commech-proprietary.pcap
     """
     tcp_port = port or DAHUA_TCP_PORT
-    console.print(f"\n[*] Đang đo kiểm [bold cyan]ComMech-Proprietary: Dahua Private SDK TCP ({DUT_IP}:{tcp_port})[/bold cyan]...")
+    # Nhãn hiển thị theo đúng vendor thật trong profile đang active, tránh in cứng
+    # "Dahua Private SDK" cho camera của hãng khác (vd Comelit, Axis, Oryza...).
+    vendor_name = str(config.get("vendor") or "Hãng").strip() or "Hãng"
+    proto_label = "Dahua DHIP Private TCP" if "dahua" in vendor_name.lower() else f"{vendor_name} Proprietary TCP"
+    name_label = f"Dahua Private SDK ({tcp_port}/tcp)" if "dahua" in vendor_name.lower() else f"{vendor_name} Proprietary SDK ({tcp_port}/tcp)"
+    from pkt_log import pkt_log
+    pkt_log(HOST_IP, f"{DUT_IP}:{tcp_port}", "PROPRIETARY-TCP", "PROBE", id="ComMech-Proprietary")
     res = {
         "id": "ComMech-Proprietary",
-        "name": f"Dahua Private SDK ({tcp_port}/tcp)",
+        "name": name_label,
         "port": tcp_port,
-        "proto": "Dahua DHIP Private TCP",
+        "proto": proto_label,
         "direction": "Server (LAN)",
         "pcap": "commech-proprietary.pcap",
         "aliases": ["commech-proprietary.pcap", "commech-37777.pcap"]
@@ -3485,15 +3676,17 @@ def audit_commech_dahua_proprietary_tcp(port: Optional[int] = None, wait_sec: fl
 
     is_port_open = False
     banner = ""
+    resp_data = b""
     try:
         with socket.create_connection((DUT_IP, tcp_port), timeout=2.5) as s:
             is_port_open = True
             s.sendall(b"\xa0\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")
             s.settimeout(2.0)
             try:
-                data = s.recv(1024)
-                banner = f"Dahua TCP responded ({len(data)} bytes)"
+                resp_data = s.recv(1024)
+                banner = f"Dahua TCP responded ({len(resp_data)} bytes)" if resp_data else "Connection closed without response"
             except Exception:
+                resp_data = b""
                 banner = "Connected, no immediate response without auth"
     except (ConnectionRefusedError, socket.timeout, OSError) as e:
         is_port_open = False
@@ -3503,12 +3696,23 @@ def audit_commech_dahua_proprietary_tcp(port: Optional[int] = None, wait_sec: fl
         res["status"] = "PASS"
         res["active_cipher"] = "Disabled by default (IXIT compliant)"
         res["downgrade_test"] = {"pass": True, "detail": f"Cổng {tcp_port} mặc định đóng, loại bỏ bề mặt tấn công truyền rõ qua mạng theo IXIT 11."}
+    elif resp_data:
+        res["status"] = "FAIL"
+        res["active_cipher"] = "Plaintext TCP (Compatible Mode)"
+        res["downgrade_test"] = {"pass": False, "detail": f"Cổng {tcp_port} mở và phản hồi {len(resp_data)} bytes cho probe TCP không mã hóa TLS (Compatible Mode)."}
     else:
         res["status"] = "PASS"
-        res["active_cipher"] = "Dahua DHIP Private (Auth Required)"
-        res["downgrade_test"] = {"pass": True, "detail": f"Cổng {tcp_port} mở, yêu cầu chứng thực phiên riêng, không truyền thông tin xác thực dạng rõ."}
+        res["active_cipher"] = "Security Mode (Unencrypted probe rejected)"
+        res["downgrade_test"] = {"pass": True, "detail": f"Cổng {tcp_port} mở nhưng từ chối/ngắt probe TCP thường không mã hóa (Security Mode hoạt động)."}
 
-    time.sleep(wait_sec)
+    if kwargs.get("use_smartpss") or ("--smartpss" in sys.argv):
+        res["smartpss_lite"] = _launch_smartpss_lite()
+        if res["smartpss_lite"].get("launched"):
+            capture_wait = max(wait_sec, 30.0)
+            console.print(f"  [cyan]SmartPSS Lite đã khởi chạy — đang bắt gói tin cổng {tcp_port} trong {capture_wait:.0f}s...[/cyan]")
+            time.sleep(capture_wait)
+    else:
+        time.sleep(wait_sec)
     stop_pcap_capture(pcap_proc)
     res["pcap_file"] = pcap_path
     res["pcap_packet_count"] = get_pcap_packet_count(pcap_path)
@@ -3852,7 +4056,7 @@ def run_all_commech_servers(record_pcap: bool = True) -> int:
                         if acc:
                             c, ip = acc
                             try:
-                                with ctx.wrap_socket(c, server_side=True) as ss:
+                                with _wrap_tls_server(ctx, c) as ss:
                                     peek = ss.recv(1024)
                                     ver = ss.version() or "TLS"
                                     ciph = ss.cipher()[0] if ss.cipher() else "N/A"
@@ -3866,7 +4070,7 @@ def run_all_commech_servers(record_pcap: bool = True) -> int:
                         if acc:
                             c, ip = acc
                             try:
-                                with ctx.wrap_socket(c, server_side=True) as ss:
+                                with _wrap_tls_server(ctx, c) as ss:
                                     ver = ss.version() or "TLS"
                                     ciph = ss.cipher()[0] if ss.cipher() else "N/A"
                                     is_ws, payload = _try_ws_handshake_and_read(ss, default_proto="mqtt")
@@ -3932,7 +4136,7 @@ def run_all_commech_servers(record_pcap: bool = True) -> int:
                         if acc:
                             c, ip = acc
                             try:
-                                with ctx.wrap_socket(c, server_side=True) as ss:
+                                with _wrap_tls_server(ctx, c) as ss:
                                     ver = ss.version() or "TLS"
                                     ciph = ss.cipher()[0] if ss.cipher() else "N/A"
                                     ss.settimeout(2.0)
@@ -4038,7 +4242,7 @@ def run_all_commech_servers(record_pcap: bool = True) -> int:
                         if acc:
                             c, ip = acc
                             try:
-                                with ctx.wrap_socket(c, server_side=True) as ss:
+                                with _wrap_tls_server(ctx, c) as ss:
                                     ver = ss.version() or "TLS"
                                     ciph = ss.cipher()[0] if ss.cipher() else "N/A"
                                     ss.sendall(b"220 qcvn11-smtps Service Ready\r\n")
@@ -4057,7 +4261,7 @@ def run_all_commech_servers(record_pcap: bool = True) -> int:
                                 cmd = c.recv(1024).decode("utf-8", "ignore")
                                 if "STARTTLS" in cmd.upper():
                                     c.sendall(b"220 2.0.0 Ready to start TLS\r\n")
-                                    with ctx.wrap_socket(c, server_side=True) as ss:
+                                    with _wrap_tls_server(ctx, c) as ss:
                                         ver = ss.version() or "TLS"
                                         ciph = ss.cipher()[0] if ss.cipher() else "N/A"
                                         log_event("ComMech-8 (SMTP)", f"Nhận kết nối SMTP STARTTLS ({ver} / {ciph}) từ {ip}:{SMTP_STARTTLS_PORT}", style="green")
@@ -4208,6 +4412,7 @@ def main():
     parser.add_argument("--server-mode", action="store_true", help="Bật toàn bộ 5 server ComMech (MQTT, Syslog, SMB, SMTP, SFTP) chạy liên tục")
     parser.add_argument("--auto-trigger", action="store_true", help="Tự động gọi VAPIX kích hoạt Syslog/SMTP/SFTP (mặc định chờ bấm Test thủ công)")
     parser.add_argument("--no-pcap", action="store_true", help="Không bắt và không ghi đè tệp PCAP bằng chứng (dùng để kích thích lưu lượng kiểm tra Telemetry)")
+    parser.add_argument("--smartpss", action="store_true", help="Tự động mở SmartPSS Lite (Wine) khi kiểm tra ComMech-Proprietary / ProprietaryTLS")
     parser.add_argument("--enum", nargs="?", const="all", default=None, help="Bóc tách TOÀN BỘ Ciphersuite/KEX/SNMPv3 (1, 2, 3, 4, 10 hoặc 'all')")
     parser.add_argument("--auth", "--auth-type", dest="auth_type", default="auto", help="Cơ chế xác thực ép buộc hoặc auto (auto, basic, digest, digest-md5, digest-sha256, wsse_sha1, wsse_sha256, wsse_text, http_digest, adapter)")
     args = parser.parse_args()

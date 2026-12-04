@@ -1,0 +1,131 @@
+{
+  "profile_id": "comelit_ik04n1za",
+  "name": "Comelit IK04N1ZA",
+  "vendor": "Comelit Group S.p.A.",
+  "hardware_heritage": "Unknown OEM (Generic ONVIF)",
+  "model": "IK04N1ZA",
+  "firmware": "532.60529",
+  "mac_samples": [
+    "00:25:29:4A:9F:3C",
+    "00:25:29:4C:96:17"
+  ],
+  "evidence_base_dir": "/home/merlin/PSI/26111704 - IK04N1ZA/Bằng chứng",
+  "firmware_config": {
+    "base_dir": "/home/merlin/PSI/26111704 - IK04N1ZA",
+    "new": "Test version/IE_AI_UI1F_S4-C-4MP_532.60529_ec71763bf8_20261106.160527_IT19.pkg",
+    "intermediate": "dummy FW/IE_AI_UI1F_S4-C-4MP_532.49151_bfff866531_20261110.101438_IT19.pkg",
+    "old": "old version/IE_AI_UI1F_S4-C-4MP_531.23436_5b8c81f179_20260515.101024_IT19.pkg",
+    "note": "Thư mục 'dummy FW' và 'old version' còn chứa thêm bản cho biến thể E3B-A-8MP — kiểm tra đúng biến thể phần cứng trước khi dùng cho test downgrade/upgrade."
+  },
+  "target_camera": {
+    "ip": "192.168.1.150",
+    "model": "IK04N1ZA",
+    "firmware": "532.60529",
+    "username": "admin",
+    "password": "Psitest135#",
+    "ssh_username": "admin",
+    "ssh_password": "Psitest135#",
+    "note": "IP thật đã xác nhận bằng ping (192.168.1.150, enp3s0, MAC 00:25:29:4C:96:17). Thiết bị KHÔNG khai báo giao diện SSH (xem IXIT 15-Intf) nên các test SSH sẽ tự báo đóng cổng, không phải lỗi. Data Port 9008 đã được bật thủ công (2026-12-02) để phục vụ test AuthMech-4/ComMech-8.",
+    "safety_code": "L259B7E6"
+  },
+  "test_host": {
+    "ip": "192.168.1.250",
+    "interface": "enp3s0"
+  },
+  "ixit_declared_ports": [
+    80,
+    161,
+    162,
+    322,
+    443,
+    554,
+    3702,
+    8080,
+    9008,
+    9407,
+    23456
+  ],
+  "service_ports": {
+    "http": 80,
+    "https": 443,
+    "onvif_http": 80,
+    "onvif_https": 443,
+    "onvif_path": "/onvif/device_service",
+    "onvif_ws_discovery_udp": 3702,
+    "rtsp": 554,
+    "rtsp_cleartext": 554,
+    "rtsps": 322,
+    "rtsps_tls": 322,
+    "rtsp_path": "/stream1",
+    "ssh": 22,
+    "snmp": 161,
+    "snmp_udp": 161,
+    "snmp_trap_udp": 162,
+    "proprietary_tcp": 9008,
+    "mqtt_tls": 8883,
+    "mqtt_wss": 443,
+    "mqtt_clear": 1883,
+    "syslog_tls": 6514,
+    "syslog_clear": 514,
+    "smb": 445,
+    "smtp_starttls": 587,
+    "smtps": 465,
+    "smtp_clear": 25,
+    "smtp_receiver": [
+      25,
+      465,
+      587
+    ],
+    "sftp_port": 22,
+    "ftp_clear": 21,
+    "sftp_receiver": [
+      21,
+      22
+    ],
+    "alarm_receiver_http": 8088,
+    "alarm_receiver_https": 8443,
+    "push_notify_tcp": 8080,
+    "multicast_discovery_send_udp": 9407,
+    "multicast_discovery_recv_udp": 23456,
+    "multicast_discovery_group": "234.55.55.56"
+  },
+  "baseline_declaration": {
+    "tls_version_expected": "TLSv1.3",
+    "tls_ciphers_declared": [
+      "TLS_AES_256_GCM_SHA384",
+      "TLS_AES_128_GCM_SHA256",
+      "TLS_AES_128_CCM_SHA256",
+      "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+      "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+      "TLS_ECDHE_ECDSA_WITH_AES_256_CCM",
+      "TLS_ECDHE_ECDSA_WITH_AES_128_CCM"
+    ],
+    "auth_value_mechanisms_declared": [
+      "Digest-SHA256",
+      "Basic"
+    ],
+    "prohibited_auth_found": [],
+    "lockout_thresholds": {
+      "web": 5,
+      "onvif": 5,
+      "rtsp": 5,
+      "rtsp_digest": 3,
+      "proprietary_9008": 5,
+      "duration_minutes": 30
+    }
+  },
+  "snmp_v3": {
+    "user": "admin",
+    "auth_pass": "",
+    "priv_pass": "",
+    "auth_protocol": "SHA256",
+    "priv_protocol": "AES128"
+  },
+  "snmp_credentials": {
+    "user": "admin",
+    "auth_pass": "",
+    "priv_pass": "",
+    "auth_protocol": "SHA256",
+    "priv_protocol": "AES128"
+  }
+}

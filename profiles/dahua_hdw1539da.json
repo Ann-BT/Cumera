@@ -10,13 +10,13 @@
     "base_dir": "/home/merlin/PSI/Firmware/Dahua"
   },
   "target_camera": {
-    "ip": "192.168.99.184",
+    "ip": "192.168.99.150",
     "model": "Dahua",
     "firmware": "V2.800.0000000.0.R",
     "username": "admin",
-    "password": "L259B7E6",
+    "password": "Psitest135#",
     "ssh_username": "admin",
-    "ssh_password": "7ujMko0L259B7E6",
+    "ssh_password": "7ujMko0Psitest135#",
     "safety_code": "L259B7E6"
   },
   "safety_code": "L259B7E6",

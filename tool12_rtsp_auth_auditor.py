@@ -9,6 +9,7 @@ from rich.console import Console
 sys.stdout.reconfigure(encoding='utf-8')
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pcap_recorder import start_pcap_capture, stop_pcap_capture, display_wireshark_panel
+from pkt_log import pkt_log, verdict_log
 from toolkit_config import CONF_PATH, get_service_ports, get_target_info, is_tls_port, load_config, make_console
 
 console = make_console()
@@ -70,109 +71,43 @@ def send_rtsp_raw(headers_extra=""):
         return False, str(e)
 
 def main():
-    print("=" * 80)
-    print("  TOOL 12: ĐO KIỂM & BÓC TÁCH CƠ CHẾ XÁC THỰC RTSP (DIGEST SHA-256 VS BASIC AUTH)")
-    print(f"  Mục tiêu: {DUT_IP}:{ACTIVE_PORT} ({'TLS mã hóa' if USE_TLS else 'Rõ Cleartext'}) | Tài khoản: {USER}")
-    print("=" * 80)
-
+    proto = "RTSPS" if USE_TLS else "RTSP"
+    dst = f"{DUT_IP}:{ACTIVE_PORT}"
     pcap_proc, pcap_file = start_pcap_capture(
         DUT_IP,
         f"tcp port {ACTIVE_PORT}",
         prefix=f"rtsp_auth_audit_{ACTIVE_PORT}"
     )
-    if pcap_file:
-        print(f"[*] Đang tự động bắt gói tin PCAP vào: {pcap_file}")
 
     try:
-        # --------------------------------------------------------------------------
-        # BƯỚC 1: Bắt gói tin 401 Challenge (Gửi request không mật khẩu)
-        # --------------------------------------------------------------------------
-        print("\n[BƯỚC 1] GỬI YÊU CẦU TRỐNG ĐỂ THU THẬP TIÊU ĐỀ 'WWW-Authenticate'...")
+        pkt_log("local", dst, proto, "DESCRIBE", cseq=1, auth="none")
         ok1, resp1 = send_rtsp_raw("CSeq: 1\r\n")
         if not ok1:
-            print(f"[-] Không thể kết nối tới camera: {resp1}")
+            verdict_log(False, f"connect_failed target={dst} err={resp1}")
             return
 
-        print("\n[-] Gói tin nguyên văn camera phản hồi:")
-        for line in resp1.splitlines():
-            print(f"    | {line}")
+        status1 = resp1.splitlines()[0] if resp1 else "EMPTY"
+        www_auth = [l.strip() for l in resp1.splitlines() if "WWW-Authenticate" in l]
+        pkt_log(dst, "local", proto, status1, cseq=1, www_auth="; ".join(www_auth) or "none")
 
-        has_digest_sha256 = False
-        has_basic = False
-        digest_line = ""
-        basic_line = ""
+        has_digest_sha256 = any("sha-256" in l.lower() for l in www_auth)
+        has_basic = any("Basic" in l for l in www_auth)
 
-        for line in resp1.splitlines():
-            if "WWW-Authenticate" in line:
-                if "SHA-256" in line or "sha-256" in line.lower():
-                    has_digest_sha256 = True
-                    digest_line = line.strip()
-                if "Basic" in line:
-                    has_basic = True
-                    basic_line = line.strip()
-
-        print("\n[*] Phân tích các cơ chế xác thực do camera công bố:")
-        if has_digest_sha256:
-            print(f"    [+] DIGEST SHA-256: CÓ TỒN TẠI ({digest_line})")
-        else:
-            print("    [-] DIGEST SHA-256: Không phát hiện.")
-
-        if has_basic:
-            print(f"    [-] BASIC AUTH    : CÓ TỒN TẠI ({basic_line}) -> [CẢNH BÁO BẢO MẬT]")
-        else:
-            print("    [+] BASIC AUTH    : Không hỗ trợ.")
-
-        # --------------------------------------------------------------------------
-        # BƯỚC 2: Kiểm chứng camera CHẤP NHẬN Basic Auth với mật khẩu ĐÚNG
-        # --------------------------------------------------------------------------
-        print("\n" + "-" * 80)
-        print(f"[BƯỚC 2] THỬ ĐĂNG NHẬP BẰNG BASIC AUTH (MẬT KHẨU ĐÚNG: '{CORRECT_PASS}')...")
         cred_valid = base64.b64encode(f"{USER}:{CORRECT_PASS}".encode()).decode()
+        pkt_log("local", dst, proto, "DESCRIBE", cseq=2, auth=f"Basic {cred_valid}")
         ok2, resp2 = send_rtsp_raw(f"CSeq: 2\r\nAuthorization: Basic {cred_valid}\r\n")
-
-        print(f"[*] Chuỗi Authorization gửi đi: Basic {cred_valid}")
         status2 = resp2.splitlines()[0] if resp2 else "EMPTY"
-        print(f"[*] Phản hồi từ Camera: {status2}")
-
+        pkt_log(dst, "local", proto, status2, cseq=2)
         accepted_valid = "200 OK" in status2
-        if accepted_valid:
-            print("    [+] XÁC NHẬN: Camera CHẤP NHẬN xác thực Basic Auth và trả về '200 OK'!")
-            print("        Toàn bộ thông tin SDP của luồng video đã được cấp phép mở thành công.")
-        else:
-            print("    [-] Camera từ chối đăng nhập Basic Auth.")
 
-        # --------------------------------------------------------------------------
-        # BƯỚC 3: Kiểm chứng camera TỪ CHỐI khi gửi mật khẩu SAI (Không bypass bừa bãi)
-        # --------------------------------------------------------------------------
-        print("\n" + "-" * 80)
-        print("[BƯỚC 3] THỬ ĐĂNG NHẬP BẰNG BASIC AUTH VỚI MẬT KHẨU SAI ('WrongPass123#')...")
         cred_invalid = base64.b64encode(f"{USER}:WrongPass123#".encode()).decode()
+        pkt_log("local", dst, proto, "DESCRIBE", cseq=3, auth="Basic <invalid>")
         ok3, resp3 = send_rtsp_raw(f"CSeq: 3\r\nAuthorization: Basic {cred_invalid}\r\n")
-
         status3 = resp3.splitlines()[0] if resp3 else "EMPTY"
-        print(f"[*] Phản hồi từ Camera: {status3}")
+        pkt_log(dst, "local", proto, status3, cseq=3)
 
-        rejected_invalid = "401" in status3
-        if rejected_invalid:
-            print("    [+] Camera kiểm tra tính hợp lệ của mật khẩu và TỪ CHỐI (401 Unauthorized).")
-            print("        Điều này chứng minh cơ chế Basic Auth thực sự kiểm tra tài khoản, không phải giả lập.")
-
-        # --------------------------------------------------------------------------
-        # BƯỚC 4: BẢNG KẾT LUẬN ĐÁNH GIÁ MỨC ĐỘ AN TOÀN XÁC THỰC RTSP
-        # --------------------------------------------------------------------------
-        print("\n" + "=" * 80)
-        print("  KẾT LUẬN ĐÁNH GIÁ KỸ THUẬT XÁC THỰC RTSP:")
-        print("=" * 80)
-        print(f"  • Kết quả đo kiểm thực tế   : Hỗ trợ Digest SHA-256 VÀ Basic Auth (Base64).")
-        print(f"  • Khả năng khai thác        : Kẻ tấn công trên mạng nội bộ có thể nghe lén và")
-        print("                                trích xuất mật khẩu do phương thức Basic Auth chỉ mã hóa Base64 rõ.")
-        
-        if has_basic and accepted_valid:
-            print("\n  => ĐÁNH GIÁ AN TOÀN: [ CẢNH BÁO NGUY HIỂM / KHÔNG ĐẠT ]")
-            print("     Lý do: Thiết bị vẫn duy trì và chấp nhận xác thực Basic Auth dạng rõ.")
-        else:
-            print("\n  => ĐÁNH GIÁ AN TOÀN: [ ĐẠT CHUẨN AN TOÀN ]")
-        print("=" * 80)
+        passed = not (has_basic and accepted_valid)
+        verdict_log(passed, f"digest_sha256={has_digest_sha256} basic_advertised={has_basic} basic_accepted={accepted_valid}")
     finally:
         stop_pcap_capture(pcap_proc)
 

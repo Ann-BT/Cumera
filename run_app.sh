@@ -24,17 +24,17 @@ if [ "$1" = "--cli" ] || [ "$1" = "--tui" ]; then
     exec "$VENV_PY" "$DIR/toolkit_app.py" "$@"
 fi
 
-# 1. Kiểm tra Backend Web Server đã chạy hay chưa
-if ! curl -s --max-time 0.8 "${SERVER_URL}/api/status" > /dev/null 2>&1; then
-    nohup "$VENV_PY" "$DIR/toolkit_web_server.py" > /tmp/toolkit_web_server.log 2>&1 &
-    # Đợi server sẵn sàng tối đa 3 giây
-    for i in {1..15}; do
-        if curl -s --max-time 0.5 "${SERVER_URL}/api/status" > /dev/null 2>&1; then
-            break
-        fi
-        sleep 0.2
-    done
-fi
+# 1. Khởi động lại Backend Web Server để luôn nhận code mới nhất
+pkill -f "$DIR/toolkit_web_server.py" > /dev/null 2>&1 || true
+sleep 0.2
+nohup "$VENV_PY" "$DIR/toolkit_web_server.py" > /tmp/toolkit_web_server.log 2>&1 &
+# Đợi server sẵn sàng tối đa 3 giây
+for i in {1..15}; do
+    if curl -s --max-time 0.5 "${SERVER_URL}/api/status" > /dev/null 2>&1; then
+        break
+    fi
+    sleep 0.2
+done
 
 export FONTCONFIG_PATH=/etc/fonts
 

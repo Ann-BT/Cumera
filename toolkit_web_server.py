@@ -519,6 +519,109 @@ async def discover_cameras_api():
         return {"status": "error", "message": str(e), "cameras": []}
 
 
+def _detect_and_open_browser(url: str) -> str:
+    """Detect a currently running browser on the host and open `url` in it."""
+    if sys.platform == "win32":
+        import webbrowser
+        webbrowser.open(url)
+        return "default"
+
+    import shutil
+    import subprocess
+
+    ps_out = ""
+    try:
+        ps_out = subprocess.check_output(
+            ["ps", "-eo", "args"], text=True, stderr=subprocess.DEVNULL
+        )
+    except Exception:
+        ps_out = ""
+
+    # Filter out Cumera's own Vivaldi app window so it doesn't shadow the user's active browser
+    non_cumera_lines = [
+        line for line in ps_out.splitlines()
+        if "--class=cumera" not in line
+    ]
+    proc_text = "\n".join(non_cumera_lines).lower()
+
+    candidates = [
+        (("zen-bin", "zen-browser", "app.zen_browser.zen", "zen"), ("zen-browser", "zen", "/opt/zen-browser-bin/zen-bin", "/opt/zen-browser/zen", "/usr/lib/zen-browser/zen")),
+        (("firefox",), ("firefox", "firefox-esr")),
+        (("google-chrome", "chrome"), ("google-chrome", "google-chrome-stable", "chrome")),
+        (("chromium",), ("chromium", "chromium-browser")),
+        (("brave",), ("brave", "brave-browser")),
+        (("msedge", "microsoft-edge"), ("microsoft-edge", "msedge")),
+        (("opera",), ("opera",)),
+        (("vivaldi-bin", "vivaldi"), ("vivaldi", "vivaldi-stable")),
+    ]
+
+    for proc_tokens, bin_names in candidates:
+        matched_line = None
+        for line in non_cumera_lines:
+            parts = line.strip().split()
+            if not parts:
+                continue
+            exe_base = os.path.basename(parts[0]).lower()
+            if exe_base in proc_tokens or (
+                "app.zen_browser.zen" in proc_tokens and "app.zen_browser.zen" in line.lower()
+            ):
+                matched_line = line
+                break
+        if matched_line:
+            if "app.zen_browser.zen" in matched_line.lower() and shutil.which("flatpak"):
+                subprocess.Popen(
+                    ["flatpak", "run", "app.zen_browser.zen", url],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                return "flatpak:zen"
+            for bin_name in bin_names:
+                bin_path = bin_name if (os.path.isabs(bin_name) and os.path.isfile(bin_name) and os.access(bin_name, os.X_OK)) else shutil.which(bin_name)
+                if bin_path:
+                    subprocess.Popen(
+                        [bin_path, url],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    return os.path.basename(bin_path)
+            # Fallback: launch using the exact executable path from ps output
+            exe_path = matched_line.strip().split()[0]
+            if os.path.basename(exe_path) != "bwrap" and os.path.isfile(exe_path) and os.access(exe_path, os.X_OK):
+                subprocess.Popen(
+                    [exe_path, url],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                return os.path.basename(exe_path)
+
+    xdg = shutil.which("xdg-open")
+    if xdg:
+        subprocess.Popen(
+            [xdg, url],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return "xdg-open"
+
+    import webbrowser
+    webbrowser.open(url)
+    return "default"
+
+
+@app.post("/api/target/open_browser")
+async def open_browser_api(data: dict = None):
+    """Open target camera URL in the currently running browser."""
+    url = str((data or {}).get("url") or "").strip()
+    if not url or not (url.startswith("http://") or url.startswith("https://")):
+        raise HTTPException(status_code=400, detail="Invalid URL")
+    browser = await asyncio.to_thread(_detect_and_open_browser, url)
+    return {"status": "ok", "browser": browser, "url": url}
+
+
 @app.post("/api/target/probe_ports")
 async def probe_ports_api(data: dict = None):
     """Probe open TCP/UDP camera ports, vendor hints, ONVIF path, and RTSP path for any DUT IP."""

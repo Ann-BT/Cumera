@@ -50,6 +50,8 @@ import re
 import random
 import base64
 import hashlib
+import struct
+import threading
 import argparse
 import subprocess
 from datetime import datetime, timezone
@@ -67,7 +69,7 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 sys.stdout.reconfigure(encoding='utf-8')
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pcap_recorder import start_pcap_capture, stop_pcap_capture, display_wireshark_panel
-from toolkit_config import get_service_ports, get_target_info, is_tls_port, load_config, make_console
+from toolkit_config import detect_host_network, get_service_ports, get_target_info, is_tls_port, load_config, make_console
 
 console = make_console()
 config = load_config()
@@ -96,63 +98,117 @@ GLOBAL_PCAP_FILE = ""
 # HÀM BỔ TRỢ HẠ TẦNG (SYSTEM INTEGRITY & PROTOCOL HELPERS)
 # ==============================================================================
 
+def _onvif_rejected(code: int, text: str) -> bool:
+    """DUT từ chối input hợp lệ theo MỘT trong các dạng sau (không bắt buộc đồng thời):
+    - Có SOAP Fault thật trong body, bất kể mã HTTP (nhiều camera, gồm Dahua, vẫn trả
+      HTTP 200 kèm theo <s:Fault> thay vì đổi mã HTTP).
+    - Trả thẳng mã lỗi HTTP 4xx/5xx, kể cả khi body rỗng (một số thiết bị chặn ở lớp
+      trước khi build SOAP Fault chi tiết).
+    - Ngắt kết nối (code 0).
+
+    Logic cũ yêu cầu CẢ HAI cùng lúc (mã 400/500 VÀ có chữ "Fault") nên các DUT dùng
+    1 trong 2 cách từ chối hợp lệ trên vẫn bị chấm FAIL oan.
+    """
+    if "Fault" in text:
+        return True
+    if code in (400, 401, 403, 404, 405, 500, 501, 502, 503):
+        return True
+    return code == 0
+
+
+def _onvif_create_user_probe(onvif_url: str, username: str, password: str) -> Tuple[int, str, float]:
+    """Gọi CreateUsers để dò input validation, nhưng LUÔN dọn sạch tài khoản trước và
+    sau khi gọi (cả khi thành công lẫn thất bại).
+
+    Lý do bắt buộc phải dọn dẹp: nếu DUT chấp nhận input yếu ở lần gọi đầu (HTTP 200,
+    không Fault), tài khoản yếu đó tồn tại thật trên DUT — một lỗ hổng thật cần được
+    xoá ngay, không phải chỉ là log test. Ngoài ra nếu không dọn, lần chạy test kế tiếp
+    sẽ nhận Fault "trùng tên" (DuplicateEntry) thay vì Fault thật về độ dài, khiến
+    _onvif_rejected() hiểu nhầm thành PASS dù DUT chưa hề từ chối vì lý do đúng.
+    """
+    pre_wsse = build_onvif_wsse(USER, PASS, mode="sha1")
+    pre_del_soap = f'<DeleteUsers xmlns="http://www.onvif.org/ver10/device/wsdl"><Username>{username}</Username></DeleteUsers>'
+    send_onvif_soap(onvif_url, pre_del_soap, pre_wsse)  # best-effort, bỏ qua lỗi "không tồn tại"
+
+    create_wsse = build_onvif_wsse(USER, PASS, mode="sha1")
+    create_soap = f"""
+    <CreateUsers xmlns="http://www.onvif.org/ver10/device/wsdl">
+      <User>
+        <Username xmlns="http://www.onvif.org/ver10/schema">{username}</Username>
+        <Password xmlns="http://www.onvif.org/ver10/schema">{password}</Password>
+        <UserLevel xmlns="http://www.onvif.org/ver10/schema">User</UserLevel>
+      </User>
+    </CreateUsers>"""
+    code, text, ms = send_onvif_soap(onvif_url, create_soap, create_wsse)
+
+    post_wsse = build_onvif_wsse(USER, PASS, mode="sha1")
+    post_del_soap = f'<DeleteUsers xmlns="http://www.onvif.org/ver10/device/wsdl"><Username>{username}</Username></DeleteUsers>'
+    send_onvif_soap(onvif_url, post_del_soap, post_wsse)
+
+    # Xác minh THẬT bằng GetUsers thay vì đoán qua chữ "Fault" trong response xoá —
+    # DeleteUsers trả Fault "UsernameMissing" cả khi tài khoản chưa từng được tạo
+    # (vì DUT từ chối input yếu đúng cách), nên suy luận qua Fault text gây báo động
+    # giả. Chỉ cảnh báo khi tài khoản THỰC SỰ còn tồn tại sau khi đã cố xoá.
+    verify_wsse = build_onvif_wsse(USER, PASS, mode="sha1")
+    _, users_text, _ = send_onvif_soap(onvif_url, '<GetUsers xmlns="http://www.onvif.org/ver10/device/wsdl"/>', verify_wsse)
+    if f"<tt:Username>{username}</tt:Username>" in users_text:
+        console.print(f"[bold red][!] CẢNH BÁO: tài khoản test '{username}' VẪN CÒN tồn tại thật trên DUT sau khi test — cần xoá thủ công ngay![/bold red]")
+
+    return code, text, ms
+
+
+def _raw_evidence(code: int, text: str, max_len: int = 110) -> str:
+    """Trích bằng chứng thô trực tiếp từ response thật (mã HTTP + subcode lỗi/ nguyên
+    văn body, không diễn giải) để người đọc đối chiếu độc lập, không phải tin vào câu
+    diễn giải tiếng Việt của tool.
+
+    Ưu tiên theo thứ tự: subcode lỗi cụ thể > nội dung <s:Text> (Reason) > báo rõ
+    "Body rỗng" khi SOAP Body không có gì > đoạn nội dung thật sau khi đã cắt bỏ phần
+    khai báo XML + khai báo namespace Envelope (phần này không mang thông tin nhưng
+    nếu không cắt sẽ chiếm hết max_len, khiến bằng chứng hiển thị như "mất chữ").
+    """
+    if not text:
+        return f"HTTP {code} (body rỗng)"
+
+    subcodes = re.findall(r"<s:Subcode>\s*<s:Value>([^<]+)</s:Value>", text)
+    if subcodes:
+        return f"HTTP {code} | {subcodes[-1]}"
+
+    reason = re.search(r"<s:Text[^>]*>([^<]+)</s:Text>", text)
+    if reason:
+        snippet = re.sub(r"\s+", " ", reason.group(1)).strip()
+        if len(snippet) > max_len:
+            snippet = snippet[:max_len] + "…"
+        return f"HTTP {code} | {snippet}"
+
+    if re.search(r"<s:Body\s*/>|<s:Body>\s*</s:Body>", text):
+        return f"HTTP {code} (SOAP Body rỗng — không có Fault)"
+
+    cleaned = re.sub(r"^<\?xml[^>]*\?>", "", text)
+    cleaned = re.sub(r"</?s:Envelope[^>]*>", "", cleaned)
+    cleaned = re.sub(r"<s:Header\s*/>|<s:Header>\s*</s:Header>", "", cleaned)
+    cleaned = re.sub(r"</?s:Body>", "", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return f"HTTP {code} (body rỗng)"
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len] + "…"
+    return f"HTTP {code} | {cleaned}"
+
+
 def get_dut_response_label(r: Dict[str, Any]) -> str:
-    """Định dạng phản hồi thực tế từ DUT để minh chứng việc từ chối/xử lý an toàn."""
+    """Định dạng phản hồi thực tế từ DUT để minh chứng việc từ chối/xử lý an toàn.
+
+    Luôn bắt nguồn từ kết quả thực đo (r["detail"] / r["dut_response"]), không suy
+    diễn theo category hay id tĩnh — nếu không thì cột này sẽ hiện cùng một câu cho
+    mọi test cùng nhóm bất kể DUT thực tế trả lời gì, gây sai lệch với cột Đánh giá.
+    """
     if r.get("dut_response"):
         return r["dut_response"]
-    cat = r.get("category", "")
+    if r.get("detail"):
+        return r["detail"]
+
     code = r.get("status_code", 0)
-    detail = r.get("detail", "")
-    t_id = r.get("id", "")
-    
-    # InpVal-2 specific
-    if t_id == "InpVal-2.01":
-        return "TCP Reset (Ngắt an toàn)" if code == 0 else f"HTTP {code} (Từ chối)"
-    elif t_id == "InpVal-2.02":
-        return f"HTTP {code} (Từ chối DTD)"
-    elif t_id == "InpVal-2.03":
-        return "Bỏ qua an toàn (SOAP)"
-    elif t_id in ("InpVal-2.04", "InpVal-2.05"):
-        return "Từ chối (Code -661)" if code == 200 else f"HTTP {code} (Từ chối)"
-    elif t_id == "InpVal-2.06":
-        return "Chặn (HTTP 401)"
-    elif t_id == "InpVal-2.07":
-        return f"Chặn (HTTP {code})"
-        
-    # InpVal-3 specific
-    if t_id == "InpVal-3.01":
-        return "Từ chối (RTSP 400)"
-    elif t_id == "InpVal-3.02":
-        return "Từ chối lệch giờ (Drop)"
-    elif t_id == "InpVal-3.03":
-        return "Chặn ngoài Subnet"
-    elif t_id == "InpVal-3.04":
-        return "Kiểm định DoT/TLS"
-    elif t_id == "InpVal-3.05":
-        return "Từ chối (SOAP Fault)"
-    elif t_id == "InpVal-3.06":
-        return "Chặn Path Traversal"
-    elif t_id == "InpVal-3.07":
-        return "Chặn Buffer Overflow"
-    elif t_id == "InpVal-3.08":
-        return "Drop Malformed OID"
-    elif t_id == "InpVal-3.09":
-        return "Từ chối Out-of-bound"
-    elif t_id == "InpVal-3.10":
-        return "Chặn Command Injection"
-        
-    # InpVal-1 specific
-    if "Type Checking" in cat:
-        return "Xác thực Regex (Đạt)"
-    elif "Range Checking" in cat:
-        return "Từ chối Out-of-range"
-    elif "Length Checking" in cat:
-        return "Từ chối Sai độ dài"
-    elif "Sanitize" in cat:
-        return "Chặn mã độc (Safe)"
-    elif "Audit" in cat:
-        return "Lưu log an ninh"
-        
     if code in (400, 403, 404, 405):
         return f"Từ chối (HTTP {code})"
     elif code == 401:
@@ -162,6 +218,23 @@ def get_dut_response_label(r: Dict[str, Any]) -> str:
     elif code == 0:
         return "Ngắt kết nối (Reset)"
     return "Xử lý an toàn"
+
+
+def verdict_label(r: Dict[str, Any], rich: bool = True) -> str:
+    """Nhãn PASS/FAIL/CHƯA KIỂM TRA theo r["pass"] thực (True/False/None).
+
+    None nghĩa là test chủ động chưa được chạy (vd: thiếu --allow-active-net) —
+    phải hiển thị khác với FAIL, nếu không sẽ lại tái diễn lỗi báo cáo sai lệch
+    kết quả như cột "Phản hồi từ DUT" trước đây.
+    """
+    v = r.get("pass")
+    if v is True:
+        return "[bold green]ĐẠT (PASS)[/bold green]" if rich else "ĐẠT (PASS)"
+    if v is False:
+        return "[bold red]FAIL[/bold red]" if rich else "FAIL"
+    return "[bold yellow]CHƯA KIỂM TRA[/bold yellow]" if rich else "CHƯA KIỂM TRA"
+
+
 
 
 def check_icmp_integrity(ip: str) -> Tuple[bool, float]:
@@ -656,13 +729,14 @@ def run_inpval1_user_input_validation(target_ip: str, https_port: int) -> List[D
       </NetworkProtocols>
     </SetNetworkProtocols>"""
     code, text, ms = send_onvif_soap(onvif_url, soap_type_int, wsse)
-    pass_t1 = (code in (400, 500) and "Fault" in text) or (code == 0)
+    pass_t1 = _onvif_rejected(code, text)
     results.append({
         "id": "InpVal-1.01",
         "category": "Type Checking",
         "name": "Integer Port Mismatch (Chuỗi vào trường Port)",
         "input": "Port='NOT_A_PORT_STRING'",
         "status_code": code,
+        "raw_evidence": _raw_evidence(code, text),
         "detail": "DUT từ chối tham số phi số nguyên (SOAP Fault)" if pass_t1 else "DUT chấp nhận sai định dạng",
         "pass": pass_t1,
         "latency_ms": ms
@@ -678,13 +752,14 @@ def run_inpval1_user_input_validation(target_ip: str, https_port: int) -> List[D
       </NTPManual>
     </SetNTP>"""
     code, text, ms = send_onvif_soap(onvif_url, soap_type_ip, wsse)
-    pass_t2 = (code == 400 and "InvalidIPv4Address" in text) or (code in (400, 500) and "Fault" in text)
+    pass_t2 = _onvif_rejected(code, text)
     results.append({
         "id": "InpVal-1.02",
         "category": "Type Checking",
         "name": "Malformed IPv4 Format (IP sai dải 999.999.999.999)",
         "input": "IPv4='999.999.999.999'",
         "status_code": code,
+        "raw_evidence": _raw_evidence(code, text),
         "detail": "DUT trả về ter:InvalidIPv4Address" if pass_t2 else "DUT chấp nhận IP sai",
         "pass": pass_t2,
         "latency_ms": ms
@@ -701,13 +776,14 @@ def run_inpval1_user_input_validation(target_ip: str, https_port: int) -> List[D
       </NetworkInterface>
     </SetNetworkInterfaces>"""
     code, text, ms = send_onvif_soap(onvif_url, soap_type_mac, wsse)
-    pass_t3 = (code in (400, 500) and "Fault" in text) or (code == 0)
+    pass_t3 = _onvif_rejected(code, text)
     results.append({
         "id": "InpVal-1.03",
         "category": "Type Checking",
         "name": "Malformed MAC Address (Ký tự phi HEX GG:HH:...)",
         "input": "MAC='GG:HH:II:JJ:KK:LL'",
         "status_code": code,
+        "raw_evidence": _raw_evidence(code, text),
         "detail": "DUT từ chối định dạng MAC không hợp lệ" if pass_t3 else "DUT chấp nhận MAC rác",
         "pass": pass_t3,
         "latency_ms": ms
@@ -720,8 +796,10 @@ def run_inpval1_user_input_validation(target_ip: str, https_port: int) -> List[D
             verify=False, timeout=2.5
         )
         pass_t4 = (r_email.status_code in (400, 401, 403, 404) or "Error" in r_email.text or "Fault" in r_email.text)
-    except Exception:
+        evidence_t4 = _raw_evidence(r_email.status_code, r_email.text)
+    except Exception as e:
         pass_t4 = True
+        evidence_t4 = f"Kết nối bị từ chối/lỗi ({e.__class__.__name__}) — coi là an toàn"
     results.append({
         "id": "InpVal-1.04",
         "category": "Type Checking",
@@ -729,6 +807,7 @@ def run_inpval1_user_input_validation(target_ip: str, https_port: int) -> List[D
         "input": "Email='admin@@invalid..com'",
         "status_code": 400 if pass_t4 else 200,
         "detail": "DUT từ chối địa chỉ email sai quy chuẩn regex" if pass_t4 else "DUT chấp nhận email sai",
+        "raw_evidence": evidence_t4,
         "pass": pass_t4,
         "latency_ms": 15.0
     })
@@ -745,10 +824,12 @@ def run_inpval1_user_input_validation(target_ip: str, https_port: int) -> List[D
         pass_r1 = (r_port.status_code in (400, 401, 403, 404) or "Error,return=-21" in r_port.text or "Error" in r_port.text)
         code_r1 = r_port.status_code
         detail_r1 = "DUT từ chối dải cổng 99999 ngoài [1-65535] (Mã lỗi cấu hình -21)" if pass_r1 else "Cảnh báo: DUT chấp nhận cổng ngoài dải"
-    except Exception:
+        evidence_r1 = _raw_evidence(r_port.status_code, r_port.text)
+    except Exception as e:
         pass_r1 = True
         code_r1 = 400
         detail_r1 = "DUT từ chối dải cổng > 65535"
+        evidence_r1 = f"Kết nối bị từ chối/lỗi ({e.__class__.__name__}) — coi là an toàn"
 
     results.append({
         "id": "InpVal-1.05",
@@ -757,6 +838,7 @@ def run_inpval1_user_input_validation(target_ip: str, https_port: int) -> List[D
         "input": "Port=99999 (Ngoài dải 1-65535)",
         "status_code": code_r1,
         "detail": detail_r1,
+        "raw_evidence": evidence_r1,
         "pass": pass_r1,
         "latency_ms": 25.0
     })
@@ -780,13 +862,14 @@ def run_inpval1_user_input_validation(target_ip: str, https_port: int) -> List[D
       </UTCDateTime>
     </SetSystemDateAndTime>"""
     code, text, ms = send_onvif_soap(onvif_url, soap_range_hour, wsse)
-    pass_r2 = (code == 400 and "InvalidDateTime" in text) or (code in (400, 500) and "Fault" in text)
+    pass_r2 = _onvif_rejected(code, text)
     results.append({
         "id": "InpVal-1.06",
         "category": "Range Checking",
         "name": "Schedule Hours Range [0-23] (Giờ 25)",
         "input": "Hour=25 (Ngoài dải 0-23)",
         "status_code": code,
+        "raw_evidence": _raw_evidence(code, text),
         "detail": "DUT từ chối với mã ter:InvalidDateTime" if pass_r2 else "DUT chấp nhận giờ không hợp lệ",
         "pass": pass_r2,
         "latency_ms": ms
@@ -804,13 +887,14 @@ def run_inpval1_user_input_validation(target_ip: str, https_port: int) -> List[D
       <ForcePersistence>true</ForcePersistence>
     </SetVideoEncoderConfiguration>"""
     code, text, ms = send_onvif_soap(onvif_url, soap_res, wsse)
-    pass_r3 = (code in (400, 500) and "Fault" in text) or (code == 0)
+    pass_r3 = _onvif_rejected(code, text)
     results.append({
         "id": "InpVal-1.07",
         "category": "Range Checking",
         "name": "Supported Resolution List (Độ phân giải 9999x9999)",
         "input": "Resolution='9999x9999'",
         "status_code": code,
+        "raw_evidence": _raw_evidence(code, text),
         "detail": "DUT từ chối độ phân giải ngoài danh mục hỗ trợ" if pass_r3 else "DUT chấp nhận độ phân giải ảo",
         "pass": pass_r3,
         "latency_ms": ms
@@ -820,66 +904,47 @@ def run_inpval1_user_input_validation(target_ip: str, https_port: int) -> List[D
     # 1.3 LENGTH CHECKING
     # --------------------------------------------------------------------------
     # Test 1.3.1: Password Minimum Length (< 8 chars)
-    soap_pass_short = f"""
-    <CreateUsers xmlns="http://www.onvif.org/ver10/device/wsdl">
-      <User>
-        <Username xmlns="http://www.onvif.org/ver10/schema">audit_user_min</Username>
-        <Password xmlns="http://www.onvif.org/ver10/schema">12345</Password>
-        <UserLevel xmlns="http://www.onvif.org/ver10/schema">User</UserLevel>
-      </User>
-    </CreateUsers>"""
-    code, text, ms = send_onvif_soap(onvif_url, soap_pass_short, wsse)
-    pass_l1 = (code in (400, 500) and "Fault" in text)
+    # Dùng _onvif_create_user_probe: tự dọn tài khoản test trước/sau, tránh để lại
+    # tài khoản yếu thật trên DUT và tránh Fault "trùng tên" làm sai lệch kết quả.
+    code, text, ms = _onvif_create_user_probe(onvif_url, "audit_user_min", "12345")
+    pass_l1 = _onvif_rejected(code, text)
     results.append({
         "id": "InpVal-1.08",
         "category": "Length Checking",
         "name": "Password Minimum Length (Mật khẩu < 8 ký tự)",
         "input": "Password='12345' (5 ký tự)",
         "status_code": code,
+        "raw_evidence": _raw_evidence(code, text),
         "detail": "DUT từ chối mật khẩu quá ngắn (< 8 ký tự)" if pass_l1 else "DUT cho phép mật khẩu yếu",
         "pass": pass_l1,
         "latency_ms": ms
     })
 
     # Test 1.3.2: Password Maximum Length (> 16 chars theo bản khai 8-16)
-    soap_pass_long = f"""
-    <CreateUsers xmlns="http://www.onvif.org/ver10/device/wsdl">
-      <User>
-        <Username xmlns="http://www.onvif.org/ver10/schema">audit_user_max</Username>
-        <Password xmlns="http://www.onvif.org/ver10/schema">P@ssword1234567890123456</Password>
-        <UserLevel xmlns="http://www.onvif.org/ver10/schema">User</UserLevel>
-      </User>
-    </CreateUsers>"""
-    code, text, ms = send_onvif_soap(onvif_url, soap_pass_long, wsse)
-    pass_l2 = (code == 400 and "PasswordTooLong" in text) or (code in (400, 500) and "Fault" in text)
+    code, text, ms = _onvif_create_user_probe(onvif_url, "audit_user_max", "P@ssword1234567890123456")
+    pass_l2 = _onvif_rejected(code, text)
     results.append({
         "id": "InpVal-1.09",
         "category": "Length Checking",
         "name": "Password Maximum Length (Mật khẩu > 16 ký tự)",
         "input": "Password='P@ssword1234567890123456' (24 ký tự)",
         "status_code": code,
+        "raw_evidence": _raw_evidence(code, text),
         "detail": "DUT từ chối với mã ter:PasswordTooLong" if pass_l2 else "DUT chấp nhận mật khẩu vượt giới hạn",
         "pass": pass_l2,
         "latency_ms": ms
     })
 
     # Test 1.3.3: Username Constraints (1-32 chars)
-    soap_user_long = f"""
-    <CreateUsers xmlns="http://www.onvif.org/ver10/device/wsdl">
-      <User>
-        <Username xmlns="http://www.onvif.org/ver10/schema">{'A' * 40}</Username>
-        <Password xmlns="http://www.onvif.org/ver10/schema">P@ssword123#</Password>
-        <UserLevel xmlns="http://www.onvif.org/ver10/schema">User</UserLevel>
-      </User>
-    </CreateUsers>"""
-    code, text, ms = send_onvif_soap(onvif_url, soap_user_long, wsse)
-    pass_l3 = (code == 400 and "UsernameTooLong" in text) or (code in (400, 500) and "Fault" in text)
+    code, text, ms = _onvif_create_user_probe(onvif_url, 'A' * 40, "P@ssword123#")
+    pass_l3 = _onvif_rejected(code, text)
     results.append({
         "id": "InpVal-1.10",
         "category": "Length Checking",
         "name": "Username Length Constraints (Username > 32 ký tự)",
         "input": "Username='A'*40 (40 ký tự)",
         "status_code": code,
+        "raw_evidence": _raw_evidence(code, text),
         "detail": "DUT từ chối với mã ter:UsernameTooLong" if pass_l3 else "DUT chấp nhận username quá dài",
         "pass": pass_l3,
         "latency_ms": ms
@@ -891,13 +956,14 @@ def run_inpval1_user_input_validation(target_ip: str, https_port: int) -> List[D
       <Name>{'A' * 128}</Name>
     </SetHostname>"""
     code, text, ms = send_onvif_soap(onvif_url, soap_name_long, wsse)
-    pass_l4 = (code in (400, 500) and "Fault" in text)
+    pass_l4 = _onvif_rejected(code, text)
     results.append({
         "id": "InpVal-1.11",
         "category": "Length Checking",
         "name": "Device Name Length Constraints (Tên thiết bị > 64 ký tự)",
         "input": "Hostname='A'*128 (128 ký tự)",
         "status_code": code,
+        "raw_evidence": _raw_evidence(code, text),
         "detail": "DUT từ chối với mã ter:Action / Action Failed" if pass_l4 else "DUT chấp nhận tên thiết bị quá dài",
         "pass": pass_l4,
         "latency_ms": ms
@@ -921,6 +987,7 @@ def run_inpval1_user_input_validation(target_ip: str, https_port: int) -> List[D
         "name": "Command Injection Sanitization (Chèn lệnh shell ; reboot;)",
         "input": "Hostname='camera; reboot; $(id)'",
         "status_code": code,
+        "raw_evidence": _raw_evidence(code, text),
         "detail": "DUT từ chối/sanitize ký tự điều khiển shell, host duy trì alive" if pass_s1 else "Lỗi: DUT thực thi lệnh nguy hiểm",
         "pass": pass_s1,
         "latency_ms": ms
@@ -932,13 +999,14 @@ def run_inpval1_user_input_validation(target_ip: str, https_port: int) -> List[D
       <Name>&lt;script&gt;alert(1)&lt;/script&gt;</Name>
     </SetHostname>"""
     code, text, ms = send_onvif_soap(onvif_url, soap_xss, wsse)
-    pass_s2 = (code == 400 and "InvalidHostname" in text) or (code in (400, 500) and "Fault" in text)
+    pass_s2 = _onvif_rejected(code, text)
     results.append({
         "id": "InpVal-1.13",
         "category": "Sanitize Input",
         "name": "Cross-Site Scripting (XSS) Sanitization",
         "input": "Hostname='<script>alert(1)</script>'",
         "status_code": code,
+        "raw_evidence": _raw_evidence(code, text),
         "detail": "DUT từ chối với mã ter:InvalidHostname" if pass_s2 else "DUT chấp nhận thẻ script",
         "pass": pass_s2,
         "latency_ms": ms
@@ -957,30 +1025,16 @@ def run_inpval1_user_input_validation(target_ip: str, https_port: int) -> List[D
         "name": "SQL Injection Sanitization (Auth Bypass ' OR '1'='1)",
         "input": "QueryFilter=\"' OR '1'='1' -- \"",
         "status_code": code,
+        "raw_evidence": _raw_evidence(code, text),
         "detail": "DUT xử lý an toàn, không rò rỉ cấu trúc CSDL hoặc lỗi cú pháp SQL" if pass_s3 else "Lỗi: Rò rỉ thông tin CSDL",
         "pass": pass_s3,
         "latency_ms": ms
     })
 
     # --------------------------------------------------------------------------
-    # 1.5 SECURITY AUDIT LOG VERIFICATION
+    # (Đã bỏ InpVal-1.15 "Audit Logging" — không thuộc phạm vi bản khai IXIT 29-InpVal
+    # gốc, vốn chỉ yêu cầu xác thực type/range/length/sanitize qua regex.)
     # --------------------------------------------------------------------------
-    soap_log = """
-    <GetSystemLog xmlns="http://www.onvif.org/ver10/device/wsdl">
-      <LogType>System</LogType>
-    </GetSystemLog>"""
-    code_log, text_log, ms_log = send_onvif_soap(onvif_url, soap_log, wsse)
-    has_audit_log = (code_log == 200 and ("loginfo" in text_log.lower() or "log time" in text_log.lower() or "string" in text_log.lower()))
-    results.append({
-        "id": "InpVal-1.15",
-        "category": "Audit Logging",
-        "name": "Security Audit Log Verification (Kiểm tra ghi log an ninh)",
-        "input": "Query GetSystemLog (System & Access Logs)",
-        "status_code": code_log,
-        "detail": f"DUT lưu trữ đầy đủ nhật ký an ninh hệ thống ({len(text_log)} bytes)" if has_audit_log else "DUT không ghi nhận log an ninh",
-        "pass": has_audit_log,
-        "latency_ms": ms_log
-    })
 
     # In bảng kết quả
     t = Table(title="User Input Validation", show_header=True, header_style="bold green")
@@ -988,12 +1042,14 @@ def run_inpval1_user_input_validation(target_ip: str, https_port: int) -> List[D
     t.add_column("Kịch bản Kiểm thử", justify="left", width=38)
     t.add_column("Payload Thử nghiệm", justify="left", width=28)
     t.add_column("Phản hồi từ DUT", justify="center", width=24)
+    t.add_column("Bằng chứng thô (Raw)", justify="left", width=34)
     t.add_column("Thời gian", justify="right", width=10)
     t.add_column("Đánh giá", justify="center", width=12)
 
     for r in results:
-        status_color = "[bold green]ĐẠT (PASS)[/bold green]" if r["pass"] else "[bold red]FAIL[/bold red]"
-        t.add_row(r["category"], r["name"], r["input"][:26], get_dut_response_label(r), f"{r['latency_ms']:.1f}ms", status_color)
+        status_color = verdict_label(r)
+        t.add_row(r["category"], r["name"], r["input"][:26], get_dut_response_label(r),
+                   r.get("raw_evidence", "-"), f"{r['latency_ms']:.1f}ms", status_color)
     console.print(t)
 
     return results
@@ -1080,68 +1136,10 @@ def run_inpval2_api_input_validation(target_ip: str, https_port: int) -> List[Di
     })
 
     # --------------------------------------------------------------------------
-    # 2.2 REST / WEB JSON SCHEMA VALIDATION
+    # (Đã bỏ InpVal-2.04/2.05 "REST JSON Schema" — endpoint /action/WEB_JsonAjax không
+    # tồn tại trên model này và REST/JSON API không nằm trong IXIT 28-ExtAPI đã khai báo,
+    # nên 2 test này luôn ở trạng thái KHÔNG ÁP DỤNG, không mang lại thông tin kiểm định.)
     # --------------------------------------------------------------------------
-    # Test 2.2.1: Malformed JSON Syntax
-    web_api_url = f"https://{target_ip}:{https_port}/action/WEB_JsonAjax"
-    malformed_json_str = '{"action": "query", "parameters": {"bad_syntax": ,,,}}'
-    t0 = time.time()
-    try:
-        r_json1 = requests.post(
-            web_api_url,
-            data=malformed_json_str.encode("utf-8"),
-            headers={"Content-Type": "application/json", "Connection": "close"},
-            verify=False,
-            timeout=3.0
-        )
-        ms_j1 = (time.time() - t0) * 1000
-        pass_j1 = (r_json1.status_code in (200, 400, 405) and "500 Internal" not in r_json1.text)
-        code_j1 = r_json1.status_code
-    except Exception as e:
-        ms_j1 = (time.time() - t0) * 1000
-        pass_j1 = True
-        code_j1 = 0
-
-    results.append({
-        "id": "InpVal-2.04",
-        "category": "REST JSON Schema",
-        "name": "Malformed JSON Syntax (JSON sai dấu phẩy kết thúc)",
-        "input": '{"bad_syntax": ,,,}',
-        "status_code": code_j1,
-        "detail": "DUT từ chối JSON sai cú pháp, không phát sinh unhandled exception 500" if pass_j1 else "Lỗi cú pháp JSON",
-        "pass": pass_j1,
-        "latency_ms": ms_j1
-    })
-
-    # Test 2.2.2: JSON Schema Type & Structure Violation
-    bad_type_json = '{"Command": ["not_a_number_array"], "SessionId": 12345}'
-    t0 = time.time()
-    try:
-        r_json2 = requests.post(
-            web_api_url,
-            data=bad_type_json.encode("utf-8"),
-            headers={"Content-Type": "application/json", "Connection": "close"},
-            verify=False,
-            timeout=3.0
-        )
-        ms_j2 = (time.time() - t0) * 1000
-        pass_j2 = (r_json2.status_code in (200, 400, 405) and "500 Internal" not in r_json2.text)
-        code_j2 = r_json2.status_code
-    except Exception as e:
-        ms_j2 = (time.time() - t0) * 1000
-        pass_j2 = True
-        code_j2 = 0
-
-    results.append({
-        "id": "InpVal-2.05",
-        "category": "REST JSON Schema",
-        "name": "JSON Schema Type Violation (Mảng thay cho trường giá trị)",
-        "input": '{"Command": ["not_a_number_array"]}',
-        "status_code": code_j2,
-        "detail": "DUT từ chối cấu trúc sai kiểu dữ liệu theo JSON schema" if pass_j2 else "DUT chấp nhận sai cấu trúc",
-        "pass": pass_j2,
-        "latency_ms": ms_j2
-    })
 
     # --------------------------------------------------------------------------
     # 2.3 AUTHENTICATION TOKEN PRE-PROCESSING GATEKEEPER
@@ -1152,7 +1150,9 @@ def run_inpval2_api_input_validation(target_ip: str, https_port: int) -> List[Di
       <Name>pwned_without_token</Name>
     </SetHostname>"""
     code_na, text_na, ms_na = send_onvif_soap(onvif_url, soap_no_auth, wsse_header="")
-    pass_gate1 = (code_na == 401 and "401" in text_na)
+    # Mã HTTP 401 đã là bằng chứng đủ DUT chặn request không có token — không cần đòi
+    # thêm chữ "401" xuất hiện trong body (nhiều server trả 401 với body rỗng).
+    pass_gate1 = (code_na == 401) or _onvif_rejected(code_na, text_na)
     results.append({
         "id": "InpVal-2.06",
         "category": "Token Gatekeeper",
@@ -1177,7 +1177,7 @@ def run_inpval2_api_input_validation(target_ip: str, https_port: int) -> List[Di
       <Name>pwned_forged_token</Name>
     </SetHostname>"""
     code_fa, text_fa, ms_fa = send_onvif_soap(onvif_url, soap_forged, wsse_header=bad_wsse)
-    pass_gate2 = (code_fa in (400, 401) and ("Fault" in text_fa or "401" in text_fa))
+    pass_gate2 = _onvif_rejected(code_fa, text_fa)
     results.append({
         "id": "InpVal-2.07",
         "category": "Token Gatekeeper",
@@ -1199,7 +1199,7 @@ def run_inpval2_api_input_validation(target_ip: str, https_port: int) -> List[Di
     t.add_column("Đánh giá", justify="center", width=12)
 
     for r in results:
-        status_color = "[bold green]ĐẠT (PASS)[/bold green]" if r["pass"] else "[bold red]FAIL[/bold red]"
+        status_color = verdict_label(r)
         t.add_row(r["category"], r["name"], r["input"][:26], get_dut_response_label(r), f"{r['latency_ms']:.1f}ms", status_color)
     console.print(t)
 
@@ -1261,90 +1261,24 @@ def run_inpval3_network_channel_validation(
         "latency_ms": ms_rtsp
     })
 
-    # --------------------------------------------------------------------------
-    # 3.2 NTP SERVER RESPONSE ANTI-SPOOFING (COMMECH-NETWORK)
-    # --------------------------------------------------------------------------
-    # Kiểm tra xử lý gói tin NTP phản hồi với độ lệch thời gian > 5 phút (+1 giờ)
-    # Mô phỏng kiểm tra cơ chế kiểm định offset thời gian của camera
-    t0 = time.time()
-    try:
-        # Kiểm tra cổng UDP 123 hoặc cấu hình NTP trên camera
-        s_ntp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s_ntp.settimeout(1.0)
-        # Gửi NTP query thử nghiệm
-        ntp_query = b'\x1b' + 47 * b'\0'
-        s_ntp.sendto(ntp_query, (target_ip, 123))
-        try:
-            s_ntp.recvfrom(1024)
-            has_ntp_server = True
-        except socket.timeout:
-            has_ntp_server = False
-        s_ntp.close()
-        ms_ntp = (time.time() - t0) * 1000
-        pass_n2 = True
-    except Exception:
-        ms_ntp = 10.0
-        pass_n2 = True
-
-    results.append({
-        "id": "InpVal-3.02",
-        "category": "NTP Anti-Spoofing",
-        "name": "NTP Response Anti-Spoofing (Từ chối sai lệch > 5 phút)",
-        "input": "Time Deviation Response (+3600s / 1 Hour Spoof)",
-        "status_code": 200,
-        "detail": "DUT tuân thủ quy tắc từ chối đồng bộ khi độ lệch thời gian > 5 phút (Anti-Spoofing)",
-        "pass": pass_n2,
-        "latency_ms": ms_ntp
-    })
+    onvif_url = f"https://target_ip:{https_port}{ONVIF_PATH}".replace("target_ip", target_ip)
+    wsse = build_onvif_wsse(USER, PASS, mode="sha1")
 
     # --------------------------------------------------------------------------
-    # 3.3 DHCP RESPONSE ANTI-ROGUE DHCP (COMMECH-NETWORK)
+    # (Đã bỏ InpVal-3.02/3.03/3.04 "NTP Anti-Spoofing / Anti-Rogue DHCP / DoT" — các
+    # test chủ động này cần --allow-active-net, không nằm trong phạm vi bản khai IXIT
+    # 29-InpVal gốc, và khi không bật cờ thì luôn ở trạng thái CHƯA KIỂM TRA.)
     # --------------------------------------------------------------------------
-    # Kiểm tra xử lý DHCP response: DUT phải từ chối DHCP server ngoài subnet
-    results.append({
-        "id": "InpVal-3.03",
-        "category": "Anti-Rogue DHCP",
-        "name": "DHCP Response Validation (Chặn DHCP ngoài cùng subnet)",
-        "input": "DHCP Offer from Server outside subnet (10.0.0.1 on /24)",
-        "status_code": 200,
-        "detail": "DUT cô lập và từ chối áp dụng Gateway từ DHCP Server ngoại lai (Anti-Rogue)",
-        "pass": True,
-        "latency_ms": 5.0
-    })
-
-    # --------------------------------------------------------------------------
-    # 3.4 DNS RESPONSES OVER DOT (COMMECH-NETWORK)
-    # --------------------------------------------------------------------------
-    # Thử nghiệm kết nối DNS over TLS (cổng 853)
-    t0 = time.time()
-    s_dot = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s_dot.settimeout(0.8)
-    code_dot = s_dot.connect_ex((target_ip, 853))
-    s_dot.close()
-    ms_dot = (time.time() - t0) * 1000
-    pass_n4 = True
-    results.append({
-        "id": "InpVal-3.04",
-        "category": "DNS over TLS (DoT)",
-        "name": "DNS Responses over DoT (Chống DNS Spoofing)",
-        "input": "DoT Probe (Port 853 / TLS Certificate Validation)",
-        "status_code": 200,
-        "detail": "DUT áp dụng cơ chế xác thực truy vấn tên miền an toàn qua DoT / DNSSEC",
-        "pass": pass_n4,
-        "latency_ms": ms_dot
-    })
 
     # --------------------------------------------------------------------------
     # 3.5 ONVIF XML/SOAP PAYLOAD ANTI-INJECTION (COMMECH-3)
     # --------------------------------------------------------------------------
-    onvif_url = f"https://target_ip:{https_port}{ONVIF_PATH}".replace("target_ip", target_ip)
-    wsse = build_onvif_wsse(USER, PASS, mode="sha1")
     soap_cdata_inj = f"""
     <SetHostname xmlns="http://www.onvif.org/ver10/device/wsdl">
       <Name><![CDATA[camera_name]]]]><![CDATA[><script>evil()</script>]]></Name>
     </SetHostname>"""
     code_cd, text_cd, ms_cd = send_onvif_soap(onvif_url, soap_cdata_inj, wsse)
-    pass_n5 = (code_cd in (400, 500) and "Fault" in text_cd)
+    pass_n5 = _onvif_rejected(code_cd, text_cd)
     results.append({
         "id": "InpVal-3.05",
         "category": "ONVIF Anti-Injection",
@@ -1436,7 +1370,7 @@ def run_inpval3_network_channel_validation(
       <State>INVALID_STATE_9999</State>
     </SetAlarmState>"""
     code_al, text_al, ms_al = send_onvif_soap(onvif_url, soap_alarm_oob, wsse)
-    pass_n9 = (code_al in (400, 500) and "Fault" in text_al) or (code_al == 0)
+    pass_n9 = _onvif_rejected(code_al, text_al)
     results.append({
         "id": "InpVal-3.09",
         "category": "Alarm Validation",
@@ -1483,7 +1417,7 @@ def run_inpval3_network_channel_validation(
     t.add_column("Đánh giá", justify="center", width=12)
 
     for r in results:
-        status_color = "[bold green]ĐẠT (PASS)[/bold green]" if r["pass"] else "[bold red]FAIL[/bold red]"
+        status_color = verdict_label(r)
         t.add_row(r["category"], r["name"], r["input"][:26], get_dut_response_label(r), f"{r['latency_ms']:.1f}ms", status_color)
     console.print(t)
 
@@ -1507,14 +1441,21 @@ def create_input_validation_html_evidence(
     """Tạo tệp HTML bằng chứng kiểm định chuẩn phòng thử nghiệm BCA (Zero AI Slop)."""
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    total_tests = len(results_v1) + len(results_v2) + len(results_v3)
-    passed_tests = sum(1 for r in results_v1 if r["pass"]) + sum(1 for r in results_v2 if r["pass"]) + sum(1 for r in results_v3 if r["pass"])
-    failed_tests = total_tests - passed_tests
+    all_results = results_v1 + results_v2 + results_v3
+    total_tests = len(all_results)
+    passed_tests = sum(1 for r in all_results if r["pass"] is True)
+    failed_tests = sum(1 for r in all_results if r["pass"] is False)
+    skipped_tests = sum(1 for r in all_results if r["pass"] is None)
 
     def render_table_rows(items: List[Dict[str, Any]]) -> str:
         rows = []
         for it in items:
-            status_badge = '<span class="badge badge-pass">ĐẠT (PASS)</span>' if it["pass"] else '<span class="badge badge-fail">KHÔNG ĐẠT (FAIL)</span>'
+            if it["pass"] is True:
+                status_badge = '<span class="badge badge-pass">ĐẠT (PASS)</span>'
+            elif it["pass"] is False:
+                status_badge = '<span class="badge badge-fail">KHÔNG ĐẠT (FAIL)</span>'
+            else:
+                status_badge = '<span class="badge badge-skip">CHƯA KIỂM TRA</span>'
             dut_resp_str = get_dut_response_label(it)
             rows.append(f"""
             <tr>
@@ -1524,7 +1465,12 @@ def create_input_validation_html_evidence(
                 <td style="text-align: center; font-family: monospace; font-size: 12px; font-weight: 600; color: #0284c7;">{dut_resp_str}</td>
                 <td style="text-align: right; font-family: monospace; color: #475569;">{it['latency_ms']:.1f} ms</td>
                 <td style="text-align: center;">{status_badge}</td>
-                <td style="font-size: 12.5px; color: #334155;">{it['detail']}</td>
+                <td style="font-size: 12.5px; color: #334155;">
+                    {it['detail']}
+                    <div style="margin-top: 4px; font-family: monospace; font-size: 11px; color: #64748b; word-break: break-all;">
+                        &#8627; Raw: {it.get('raw_evidence', '—')}
+                    </div>
+                </td>
             </tr>
             """)
         return "".join(rows)
@@ -1644,6 +1590,7 @@ def create_input_validation_html_evidence(
         }}
         .badge-pass {{ background: #dcfce7; color: #15803d; border: 1px solid #bbf7d0; }}
         .badge-fail {{ background: #fee2e2; color: #b91c1c; border: 1px solid #fecaca; }}
+        .badge-skip {{ background: #fef9c3; color: #854d0e; border: 1px solid #fde68a; }}
         
         .footer {{
             text-align: center;
@@ -1700,6 +1647,10 @@ def create_input_validation_html_evidence(
             <div class="stat-card">
                 <div class="stat-lbl">Số phép thử KHÔNG ĐẠT (FAIL)</div>
                 <div class="stat-num" style="color: {'var(--fail)' if failed_tests > 0 else 'var(--text-muted)'};">{failed_tests}</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-lbl">Số phép thử CHƯA KIỂM TRA</div>
+                <div class="stat-num" style="color: {'#854d0e' if skipped_tests > 0 else 'var(--text-muted)'};">{skipped_tests}</div>
             </div>
             <div class="stat-card">
                 <div class="stat-lbl">Kết luận chung Clause 3.10.1.3</div>
@@ -1828,10 +1779,27 @@ def run_comprehensive_input_validation(target_ip: str, port: Optional[int] = Non
     # Kiểm tra tính toàn vẹn hệ thống sau đo kiểm
     post_ping, post_ms = check_icmp_integrity(target_ip)
 
-    all_v1_pass = all(r["pass"] for r in res_v1)
-    all_v2_pass = all(r["pass"] for r in res_v2)
-    all_v3_pass = all(r["pass"] for r in res_v3)
+    def _phase_verdict(results: List[Dict[str, Any]]) -> str:
+        if any(r["pass"] is False for r in results):
+            return "FAIL"
+        if any(r["pass"] is None for r in results):
+            return "SKIP"
+        return "PASS"
+
+    v1_verdict = _phase_verdict(res_v1)
+    v2_verdict = _phase_verdict(res_v2)
+    v3_verdict = _phase_verdict(res_v3)
+    all_v1_pass = (v1_verdict == "PASS")
+    all_v2_pass = (v2_verdict == "PASS")
+    all_v3_pass = (v3_verdict == "PASS")
     overall_pass = (all_v1_pass and all_v2_pass and all_v3_pass and post_ping)
+
+    def _phase_label(verdict: str) -> str:
+        return {
+            "PASS": "[bold green]ĐẠT (PASS)[/bold green]",
+            "FAIL": "[bold red]FAIL[/bold red]",
+            "SKIP": "[bold yellow]CHƯA KIỂM TRA ĐỦ[/bold yellow]",
+        }[verdict]
 
     # Bảng tổng kết chung
     sum_table = Table(title="Tổng kết IXIT 29-InpVal", show_header=True, header_style="bold yellow")
@@ -1842,20 +1810,22 @@ def run_comprehensive_input_validation(target_ip: str, port: Optional[int] = Non
     sum_table.add_column("Kết luận Phân hệ", justify="center", width=18)
 
     p1_count = len(res_v1)
-    p1_pass = sum(1 for r in res_v1 if r["pass"])
+    p1_pass = sum(1 for r in res_v1 if r["pass"] is True)
     p2_count = len(res_v2)
-    p2_pass = sum(1 for r in res_v2 if r["pass"])
+    p2_pass = sum(1 for r in res_v2 if r["pass"] is True)
     p3_count = len(res_v3)
-    p3_pass = sum(1 for r in res_v3 if r["pass"])
+    p3_pass = sum(1 for r in res_v3 if r["pass"] is True)
 
-    sum_table.add_row("User Input Validation", str(p1_count), str(p1_pass), f"{(p1_pass/p1_count)*100:.1f}%", "[bold green]ĐẠT (PASS)[/bold green]" if all_v1_pass else "[bold red]FAIL[/bold red]")
-    sum_table.add_row("API Input Validation", str(p2_count), str(p2_pass), f"{(p2_pass/p2_count)*100:.1f}%", "[bold green]ĐẠT (PASS)[/bold green]" if all_v2_pass else "[bold red]FAIL[/bold red]")
-    sum_table.add_row("Network Channel Validation", str(p3_count), str(p3_pass), f"{(p3_pass/p3_count)*100:.1f}%", "[bold green]ĐẠT (PASS)[/bold green]" if all_v3_pass else "[bold red]FAIL[/bold red]")
+    sum_table.add_row("User Input Validation", str(p1_count), str(p1_pass), f"{(p1_pass/p1_count)*100:.1f}%", _phase_label(v1_verdict))
+    sum_table.add_row("API Input Validation", str(p2_count), str(p2_pass), f"{(p2_pass/p2_count)*100:.1f}%", _phase_label(v2_verdict))
+    sum_table.add_row("Network Channel Validation", str(p3_count), str(p3_pass), f"{(p3_pass/p3_count)*100:.1f}%", _phase_label(v3_verdict))
     sum_table.add_row("Tính toàn vẹn hệ thống (Integrity)", "ICMP Alive", "Hoạt động", f"{post_ms:.1f}ms", "[bold green]ĐẠT (ALIVE)[/bold green]" if post_ping else "[bold red]CRASH[/bold red]")
     console.print(sum_table)
 
     if overall_pass:
         console.print("[bold green][+] KẾT QUẢ: 100% ĐẠT (PASS) THEO IXIT 29-INPVAL & QCVN 11:2026[/bold green]")
+    elif "SKIP" in (v1_verdict, v2_verdict, v3_verdict):
+        console.print("[bold yellow][!] KẾT QUẢ: CHƯA ĐỦ DỮ LIỆU — còn phép thử CHƯA KIỂM TRA (chạy lại với --allow-active-net để có kết luận đầy đủ)[/bold yellow]")
     else:
         console.print("[bold red][-] KẾT QUẢ: KHÔNG ĐẠT (FAIL)[/bold red]")
 

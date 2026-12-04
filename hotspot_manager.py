@@ -129,8 +129,14 @@ def start_hotspot(ssid: Optional[str] = None, password: Optional[str] = None) ->
             "802-11-wireless.mode", "ap",
             "802-11-wireless.band", "bg",
             "802-11-wireless.channel", "6",
+            "802-11-wireless.powersave", "2",
             "ipv4.method", "shared",
-            "wifi-sec.key-mgmt", "wpa-psk"
+            "ipv6.method", "disabled",
+            "wifi-sec.key-mgmt", "wpa-psk",
+            "wifi-sec.proto", "rsn",
+            "wifi-sec.pairwise", "ccmp",
+            "wifi-sec.group", "ccmp",
+            "wifi-sec.pmf", "1"
         ], timeout=3)
 
         up_res = subprocess.run(["nmcli", "connection", "up", HOTSPOT_CON], capture_output=True, text=True, timeout=10)

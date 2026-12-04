@@ -3,8 +3,11 @@ import ssl
 import sys
 import time
 import base64
+import hashlib
 import json
 import os
+import re
+from typing import Optional
 from rich.console import Console
 
 sys.stdout.reconfigure(encoding='utf-8')
@@ -49,37 +52,62 @@ ctx.check_hostname = False
 ctx.verify_mode = ssl.CERT_NONE
 ctx.keylog_filename = os.path.join(os.path.dirname(__file__), "captures", "sslkeys.log")
 
+def _build_digest_header(www_auth: str, username: str, password: str, method: str, uri: str) -> Optional[str]:
+    realm_m = re.search(r'realm="([^"]+)"', www_auth, re.I)
+    nonce_m = re.search(r'nonce="([^"]+)"', www_auth, re.I)
+    if not realm_m or not nonce_m:
+        return None
+    realm = realm_m.group(1)
+    nonce = nonce_m.group(1)
+    alg_m = re.search(r'algorithm=([^,\s"]+)', www_auth, re.I)
+    alg = alg_m.group(1).upper() if alg_m else "MD5"
+    h_fn = hashlib.sha256 if "SHA-256" in alg or "SHA256" in alg else hashlib.md5
+
+    ha1 = h_fn(f"{username}:{realm}:{password}".encode()).hexdigest()
+    ha2 = h_fn(f"{method}:{uri}".encode()).hexdigest()
+
+    qop_m = re.search(r'qop="([^"]+)"', www_auth, re.I)
+    if qop_m and "auth" in qop_m.group(1).lower():
+        nc = "00000001"
+        cnonce = "0a4f113b"
+        resp = h_fn(f"{ha1}:{nonce}:{nc}:{cnonce}:auth:{ha2}".encode()).hexdigest()
+        return (
+            f'Digest username="{username}", realm="{realm}", nonce="{nonce}", '
+            f'uri="{uri}", algorithm={alg}, qop=auth, nc={nc}, cnonce="{cnonce}", response="{resp}"'
+        )
+    resp = h_fn(f"{ha1}:{nonce}:{ha2}".encode()).hexdigest()
+    return f'Digest username="{username}", realm="{realm}", nonce="{nonce}", uri="{uri}", algorithm={alg}, response="{resp}"'
+
+
+def _send_rtsp_describe(sock_obj, seq: int, auth_header: str) -> str:
+    uri = f"rtsp://{DUT_IP}:{ACTIVE_PORT}{RTSP_PATH}"
+    req = (
+        f"DESCRIBE {uri} RTSP/1.0\r\n"
+        f"CSeq: {seq}\r\n"
+        f"User-Agent: QCVN11-Audit-Client\r\n"
+        f"Authorization: {auth_header}\r\n\r\n"
+    )
+    sock_obj.sendall(req.encode())
+    return sock_obj.recv(2048).decode('utf-8', errors='ignore')
+
+
 def test_attempt(seq, username, password):
     cred = base64.b64encode(f"{username}:{password}".encode()).decode()
+    uri = f"rtsp://{DUT_IP}:{ACTIVE_PORT}{RTSP_PATH}"
     t_start = time.time()
     try:
-        if USE_TLS:
-            with socket.create_connection((DUT_IP, ACTIVE_PORT), timeout=3.0) as sock:
-                with ctx.wrap_socket(sock, server_hostname=DUT_IP) as ssock:
-                    req = (
-                        f"DESCRIBE rtsp://{DUT_IP}:{ACTIVE_PORT}{RTSP_PATH} RTSP/1.0\r\n"
-                        f"CSeq: {seq}\r\n"
-                        f"User-Agent: QCVN11-Audit-Client\r\n"
-                        f"Authorization: Basic {cred}\r\n\r\n"
-                    )
-                    ssock.sendall(req.encode())
-                    resp = ssock.recv(2048).decode('utf-8', errors='ignore')
-                    elapsed = (time.time() - t_start) * 1000
-                    first_line = resp.splitlines()[0] if resp else "EMPTY (Ngắt kết nối)"
-                    return True, first_line, elapsed
-        else:
-            with socket.create_connection((DUT_IP, ACTIVE_PORT), timeout=3.0) as sock:
-                req = (
-                    f"DESCRIBE rtsp://{DUT_IP}:{ACTIVE_PORT}{RTSP_PATH} RTSP/1.0\r\n"
-                    f"CSeq: {seq}\r\n"
-                    f"User-Agent: QCVN11-Audit-Client\r\n"
-                    f"Authorization: Basic {cred}\r\n\r\n"
-                )
-                sock.sendall(req.encode())
-                resp = sock.recv(2048).decode('utf-8', errors='ignore')
-                elapsed = (time.time() - t_start) * 1000
-                first_line = resp.splitlines()[0] if resp else "EMPTY (Ngắt kết nối)"
-                return True, first_line, elapsed
+        raw_sock = socket.create_connection((DUT_IP, ACTIVE_PORT), timeout=3.0)
+        sock_obj = ctx.wrap_socket(raw_sock, server_hostname=DUT_IP) if USE_TLS else raw_sock
+        with sock_obj:
+            resp = _send_rtsp_describe(sock_obj, seq, f"Basic {cred}")
+            if "401" in (resp.splitlines()[0] if resp else "") and "Digest " in resp:
+                www_line = next((ln for ln in resp.splitlines() if ln.lower().startswith("www-authenticate:")), "")
+                digest_hdr = _build_digest_header(www_line, username, password, "DESCRIBE", uri)
+                if digest_hdr:
+                    resp = _send_rtsp_describe(sock_obj, seq + 1, digest_hdr)
+            elapsed = (time.time() - t_start) * 1000
+            first_line = resp.splitlines()[0] if resp else "EMPTY (Ngắt kết nối)"
+            return True, first_line, elapsed
     except socket.timeout:
         elapsed = (time.time() - t_start) * 1000
         return False, "TIMEOUT (Bị đóng băng/chặn)", elapsed

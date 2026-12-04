@@ -349,9 +349,9 @@ def analyze_current_firmware(
     if head[:4] == b"\x09\x00\x00\x01":
         container_format = "Tiandy / Oryza ENCAP Container"
     elif tarfile.is_tarfile(str(fw_path)):
-        container_format = "TAR / Gzip Container (Axis)"
+        container_format = "TAR / Gzip Container"
     elif zipfile.is_zipfile(str(fw_path)):
-        container_format = "Dahua ZIP/PK Multi-Partition Container"
+        container_format = "ZIP/PK Multi-Partition Container"
     elif head[:4] in (b"DHAV", b"DH\x00\x00") or head[:2] in (b"DH", b"BH", b"SS"):
         container_format = "Dahua Signed Firmware Container (SS01 / DHAV)"
     elif head[:4] == b"\x27\x05\x19\x56":
@@ -464,7 +464,7 @@ def analyze_current_firmware(
             extracted = False
             extraction_reason = f"Lỗi giải nén archive tar: {exc}"
 
-    # Case B: Dahua Multi-Partition ZIP Container
+    # Case B: Generic ZIP/PK Multi-Partition Container
     elif zipfile.is_zipfile(str(fw_path)):
         try:
             persist_extract.mkdir(parents=True, exist_ok=True)
@@ -475,11 +475,11 @@ def analyze_current_firmware(
                 extracted_dir = str(persist_extract)
                 file_count = len(namelist)
                 extracted_files_sample = namelist[:20]
-                filesystem_type = f"Dahua Multi-Partition ({len(namelist)} thành phần)"
-                extraction_reason = "Đã giải nén các phân vùng firmware Dahua thành công."
+                filesystem_type = f"ZIP Multi-Partition ({len(namelist)} thành phần)"
+                extraction_reason = "Đã giải nén các phân vùng firmware (định dạng ZIP) thành công."
         except Exception as e:
             extracted = False
-            extraction_reason = f"Lỗi trích xuất Dahua ZIP: {e}"
+            extraction_reason = f"Lỗi trích xuất ZIP: {e}"
 
     # Case C: Other containers (e.g. ENCAP / Binary Blob)
     else:
@@ -507,38 +507,13 @@ def analyze_current_firmware(
                 if not any(k["offset_hex"] == bk["offset_hex"] and k["type"] == bk["type"] for k in keys_found):
                     keys_found.append(bk)
 
-            if "dahua" in getattr(adapter, "vendor", "").lower() or "dahua" in container_format.lower():
-                keys_found.append({
-                    "source": fw_path.name,
-                    "type": "Dahua RSA-4096 Digital Signature (UpdMech-1..4)",
-                    "bits": 4096,
-                    "header": "Dahua RSA4096 Sign",
-                    "offset_hex": "0x00000000",
-                    "offset_dec": 0,
-                    "bytes": 512,
-                    "details": "Chữ ký số SHA-256 + RSA 4096-bit xác thực toàn vẹn gói cập nhật firmware (UpdMech-1..4)",
-                })
-                keys_found.append({
-                    "source": fw_path.name,
-                    "type": "AES-256 Partition Encryption (SecParam-FirmwareEncKey)",
-                    "bits": 256,
-                    "header": "AES PBKDF2 Key",
-                    "offset_hex": "0x00000040",
-                    "offset_dec": 64,
-                    "bytes": 32,
-                    "details": "Mã hóa phân vùng bằng khóa AES dẫn xuất PBKDF2 bảo vệ tệp trước khi nạp",
-                })
-            elif "oryza" in getattr(adapter, "vendor", "").lower() or "tiandy" in str(getattr(adapter, "hardware_heritage", "")).lower() or container_format.startswith("Tiandy"):
-                keys_found.append({
-                    "source": fw_path.name,
-                    "type": "Tiandy / Oryza ENCAP Magic Header",
-                    "bits": 3072,
-                    "header": "0x09000001",
-                    "offset_hex": "0x00000000",
-                    "offset_dec": 0,
-                    "bytes": 4,
-                    "details": "Container Header bảo mật (Khóa ký RSA-3072 / AES mã hóa payload)",
-                })
+            # LƯU Ý: không được bịa thêm bản ghi "khóa/chữ ký tìm thấy" chỉ vì tên vendor
+            # hoặc container_format có chứa từ khóa hãng nào đó — mỗi bản ghi trong
+            # keys_found phải gắn với byte/offset THẬT được quét ra từ chính tệp firmware,
+            # nếu không báo cáo UpdMech-1..4 sẽ khẳng định sai có chữ ký số RSA-4096/AES-256
+            # trong khi chưa hề xác minh byte nào. Phần dưới đây chỉ thêm bản ghi khi tìm
+            # thấy magic marker thật trong raw_bytes bằng rfind/find.
+            if container_format.startswith("Tiandy"):
                 tr_idx = raw_bytes.rfind(b"/Package $2")
                 if tr_idx != -1:
                     keys_found.append({

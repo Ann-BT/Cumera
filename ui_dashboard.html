@@ -693,6 +693,10 @@
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
                 <span>Dò IP</span>
               </button>
+              <button onclick="openCameraBrowser()" id="btn_open_browser" class="bg-[#1f2430] hover:bg-[#282f40] text-[#e1e4ea] px-3 py-1.5 rounded text-xs font-semibold flex items-center gap-1.5 border border-[#2e3547] transition">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
+                <span>Browser</span>
+              </button>
               <button onclick="saveAllSettings()" class="bg-[#1d4ed8] hover:bg-[#2563eb] text-white px-3.5 py-1.5 rounded text-xs font-bold flex items-center gap-1.5 border border-blue-600 transition shadow-sm">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
                 <span>Lưu</span>
@@ -1141,16 +1145,16 @@
           </div>
 
           <div class="border border-[#272c3a] rounded-lg overflow-x-auto custom-scrollbar bg-[#14171f] shadow-sm">
-            <table class="w-full min-w-[1220px] text-left border-collapse text-xs">
+            <table class="w-full text-left border-collapse text-xs">
               <thead>
                 <tr class="bg-[#181d27] text-[#848c9e] border-b border-[#272c3a] font-semibold text-[11px]">
-                  <th class="px-3.5 py-2.5 min-w-[220px]">Dịch vụ</th>
-                  <th class="px-3 py-2.5 w-28 text-center">Cổng</th>
-                  <th class="px-3 py-2.5 min-w-[190px]">Hướng</th>
-                  <th class="px-3 py-2.5 min-w-[190px]">Cơ chế xác thực</th>
-                  <th class="px-3.5 py-2.5 min-w-[280px]">Bảo mật (Ciphers & Protocols)</th>
-                  <th class="px-3.5 py-2.5 min-w-[280px]">Chính sách Hạ cấp & Bảo vệ</th>
-                  <th class="px-3 py-2.5 w-48 text-center">Hành động</th>
+                  <th class="px-3 py-2.5 min-w-[160px]">Dịch vụ</th>
+                  <th class="px-2.5 py-2.5 w-20 text-center whitespace-nowrap">Cổng</th>
+                  <th class="px-2.5 py-2.5 min-w-[140px]">Hướng</th>
+                  <th class="px-2.5 py-2.5 min-w-[140px]">Cơ chế xác thực</th>
+                  <th class="px-3 py-2.5 min-w-[160px]">Bảo mật (Ciphers & Protocols)</th>
+                  <th class="px-3 py-2.5 min-w-[160px] hidden xl:table-cell">Chính sách Hạ cấp & Bảo vệ</th>
+                  <th class="px-2.5 py-2.5 text-center sticky right-0 z-10 bg-[#181d27] border-l border-[#272c3a] shadow-[-6px_0_12px_-4px_rgba(0,0,0,0.45)] whitespace-nowrap">Hành động</th>
                 </tr>
               </thead>
               <tbody id="commech_table_body" class="divide-y divide-[#272c3a] text-[#e1e4ea]">
@@ -1843,14 +1847,13 @@
                     <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
                     <span class="font-bold text-xs text-white">User Input Validation</span>
                   </div>
-                  <span class="font-mono text-emerald-400 text-[10px] bg-emerald-950/40 px-1.5 py-0.5 rounded border border-emerald-800/40">15 Tests</span>
+                  <span class="font-mono text-emerald-400 text-[10px] bg-emerald-950/40 px-1.5 py-0.5 rounded border border-emerald-800/40">14 Tests</span>
                 </div>
                 <div class="bg-[#0b0e15] p-2.5 rounded border border-[#1f2637] text-[11px] text-[#94a3b8] space-y-1.5 font-mono">
                   <div><strong class="text-white font-sans">• Type checking:</strong> string, integer, IP, MAC, email</div>
                   <div><strong class="text-white font-sans">• Range checking:</strong> port 1-65535, resolutions, schedule 0-23h</div>
                   <div><strong class="text-white font-sans">• Length checking:</strong> password 8-16, username 1-32, name 1-64</div>
                   <div><strong class="text-white font-sans">• Sanitize input:</strong> whitelist XSS, SQLi, Command Injection</div>
-                  <div><strong class="text-white font-sans">• Reject &amp; Log:</strong> từ chối dữ liệu sai, ghi Security Audit Log</div>
                 </div>
               </div>
               <div class="pt-2 border-t border-[#1f2637]">
@@ -1869,12 +1872,10 @@
                     <span class="w-2 h-2 rounded-full bg-cyan-400"></span>
                     <span class="font-bold text-xs text-white">API Input Validation</span>
                   </div>
-                  <span class="font-mono text-cyan-400 text-[10px] bg-cyan-950/40 px-1.5 py-0.5 rounded border border-cyan-800/40">7 Tests</span>
+                  <span class="font-mono text-cyan-400 text-[10px] bg-cyan-950/40 px-1.5 py-0.5 rounded border border-cyan-800/40">5 Tests</span>
                 </div>
                 <div class="bg-[#0b0e15] p-2.5 rounded border border-[#1f2637] text-[11px] text-[#94a3b8] space-y-1.5 font-mono">
                   <div><strong class="text-white font-sans">• ONVIF (ExtAPI-1):</strong> XSD schema, truncated XML, anti-XXE</div>
-                  <div><strong class="text-white font-sans">• REST (ExtAPI-2):</strong> JSON schema, malformed JSON syntax</div>
-                  <div><strong class="text-white font-sans">• Parameters check:</strong> kiểm tra type, range, length trên API</div>
                   <div><strong class="text-white font-sans">• Token Gatekeeper:</strong> xác thực Token trước khi parse payload</div>
                   <div><strong class="text-white font-sans">• Xử lý lỗi an toàn:</strong> ngắt kết nối an toàn, SOAP Fault / HTTP 4xx</div>
                 </div>
@@ -1895,14 +1896,13 @@
                     <span class="w-2 h-2 rounded-full bg-purple-400"></span>
                     <span class="font-bold text-xs text-white">Network Channel Validation</span>
                   </div>
-                  <span class="font-mono text-purple-400 text-[10px] bg-purple-950/40 px-1.5 py-0.5 rounded border border-purple-800/40">10 Tests</span>
+                  <span class="font-mono text-purple-400 text-[10px] bg-purple-950/40 px-1.5 py-0.5 rounded border border-purple-800/40">7 Tests</span>
                 </div>
                 <div class="bg-[#0b0e15] p-2.5 rounded border border-[#1f2637] text-[11px] text-[#94a3b8] space-y-1.5 font-mono">
                   <div><strong class="text-white font-sans">• RTSP/RTP:</strong> drop gói tin sai RFC standard</div>
-                  <div><strong class="text-white font-sans">• NTP Anti-Spoofing:</strong> từ chối độ lệch thời gian &gt; 5 phút</div>
-                  <div><strong class="text-white font-sans">• DHCP Anti-Rogue:</strong> từ chối DHCP server ngoài subnet</div>
-                  <div><strong class="text-white font-sans">• DoT:</strong> xác thực DNS qua TLS chống DNS spoofing</div>
+                  <div><strong class="text-white font-sans">• ONVIF Anti-Injection:</strong> chống XML CDATA breakout</div>
                   <div><strong class="text-white font-sans">• ComMech Channels:</strong> SFTP traversal, SMTPS 4KB, SNMPv3, Alarm</div>
+                  <div><strong class="text-white font-sans">• Platform:</strong> chống Command Injection</div>
                 </div>
               </div>
               <div class="pt-2 border-t border-[#1f2637]">
@@ -2002,11 +2002,14 @@
 
           <!-- Flow Accounting & GeoIP Table -->
           <div class="bg-[#14171f] border border-[#272c3a] rounded overflow-hidden">
-            <div class="p-2 border-b border-[#272c3a] flex items-center justify-between">
+            <div class="p-2 border-b border-[#272c3a] flex items-center justify-between gap-2">
               <span class="text-xs font-bold text-white uppercase tracking-wider">Lưu lượng IP & GeoIP</span>
-              <span id="geo_pcap_label" class="text-[10px] font-mono text-[#848c9e] bg-[#10131a] px-2 py-0.5 rounded border border-[#272c3a]">Chưa nạp PCAP</span>
+              <div class="flex items-center gap-2">
+                <button onclick="toggleGeoTableExpand()" id="btn_geo_table_expand" class="text-[10px] font-mono bg-[#1f2430] hover:bg-[#282f40] text-cyan-300 px-2 py-0.5 rounded border border-[#2e3547] transition" title="Mở rộng để xem toàn bộ bảng IP hoặc kéo góc dưới để chỉnh kích thước">Mở rộng</button>
+                <span id="geo_pcap_label" class="text-[10px] font-mono text-[#848c9e] bg-[#10131a] px-2 py-0.5 rounded border border-[#272c3a]">Chưa nạp PCAP</span>
+              </div>
             </div>
-            <div class="overflow-x-auto max-h-[340px] custom-scrollbar">
+            <div id="geo_table_scroll_wrap" class="overflow-auto resize-y min-h-[180px] h-[340px] custom-scrollbar">
               <table class="w-full min-w-[760px] text-left border-collapse text-xs">
                 <thead class="bg-[#10131a] text-[#848c9e] border-b border-[#272c3a] sticky top-0 z-10">
                   <tr>
@@ -3989,6 +3992,9 @@
         if (window._lastExecutedCmd && window._lastExecutedCmd.includes('tool24_firmware_signing_auditor.py')) {
           setTimeout(loadFirmwareSigningData, 300);
         }
+        if (window._lastExecutedCmd && window._lastExecutedCmd.includes('tool23_mass_reconnect_stress.py')) {
+          setTimeout(loadLatestDosReport, 300);
+        }
       } else if (msg.type === 'error') {
         if (term) term.innerHTML += `<div class="text-rose-400 font-bold my-1">[${tid.toUpperCase()} ERROR] ${msg.message}</div>\n`;
         showToast(`Lỗi trên ${tid.toUpperCase()}: ${msg.message}`, true);
@@ -4221,7 +4227,8 @@
       const waves = customWaves || document.getElementById('mass_waves')?.value || '5';
       const delay = customDelay || document.getElementById('mass_wave_delay')?.value || '2';
       const proto = customProto || document.getElementById('mass_proto')?.value || 'tls,ssh,rtsp,rtsps,onvif,snmp';
-      const timeout = document.getElementById('mass_timeout')?.value || '5.0';
+      const rawTimeout = parseFloat(document.getElementById('mass_timeout')?.value || '5.0');
+      const timeout = (!isNaN(rawTimeout) && rawTimeout > 0) ? rawTimeout : 5.0;
       const cmd = `python tool23_mass_reconnect_stress.py --concurrency ${conc} --waves ${waves} --wave-delay ${delay} --timeout ${timeout} --proto ${proto} --no-pcap`;
       runCommand(cmd, `3.8.3.3 DoS / Mass Reconnect — ${conc} conn × ${waves} waves [${proto}]`);
     }
@@ -4436,6 +4443,22 @@
         (f.isp_org || '').includes('Google') || (f.isp_org || '').includes('Cloudflare')
       );
       return isNtp || isDnsIcmp;
+    }
+
+    function toggleGeoTableExpand() {
+      const wrap = document.getElementById('geo_table_scroll_wrap');
+      const btn = document.getElementById('btn_geo_table_expand');
+      if (!wrap || !btn) return;
+      const isExpanded = wrap.dataset.expanded === '1';
+      if (isExpanded) {
+        wrap.dataset.expanded = '0';
+        wrap.style.height = '340px';
+        btn.textContent = 'Mở rộng';
+      } else {
+        wrap.dataset.expanded = '1';
+        wrap.style.height = 'auto';
+        btn.textContent = 'Thu gọn';
+      }
     }
 
     function setGeoFilter(type) {
@@ -5349,24 +5372,24 @@
           _commechDefs = data.definitions;
           if (tbody) {
             tbody.innerHTML = _commechDefs.map((d, idx) => `
-              <tr class="hover:bg-[#1a1f2b] transition" data-commech-id="${escapeHtml(d.id)}" data-ixit="${d.ixit_declared ? '1' : '0'}">
-                <td class="px-3.5 py-2.5 font-medium min-w-[220px]">
+              <tr class="group hover:bg-[#1a1f2b] transition" data-commech-id="${escapeHtml(d.id)}" data-ixit="${d.ixit_declared ? '1' : '0'}">
+                <td class="px-3 py-2.5 font-medium min-w-[160px]">
                   <div class="flex items-center gap-1.5 flex-wrap">
                     <span class="text-indigo-400 font-mono text-[11px] font-bold">[${escapeHtml(d.id)}]</span>
                     <span class="text-slate-200 font-medium">${escapeHtml(d.name)}</span>
                   </div>
                 </td>
-                <td class="px-3 py-2.5 font-mono text-cyan-400 text-center w-28">${escapeHtml(d.port)}</td>
-                <td class="px-3 py-2.5 text-[#94a3b8] min-w-[190px]">
-                  <span class="inline-block px-2 py-0.5 rounded text-[11px] bg-[#161d2b] border border-[#26334a] text-slate-300 font-mono">${escapeHtml(d.direction)}</span>
+                <td class="px-2.5 py-2.5 font-mono text-cyan-400 text-center w-20 whitespace-nowrap">${escapeHtml(d.port)}</td>
+                <td class="px-2.5 py-2.5 text-[#94a3b8] min-w-[140px]">
+                  <span class="inline-block px-2 py-0.5 rounded text-[11px] bg-[#161d2b] border border-[#26334a] text-slate-300 font-mono break-words">${escapeHtml(d.direction)}</span>
                 </td>
-                <td class="px-3 py-2.5 min-w-[190px]">
+                <td class="px-2.5 py-2.5 min-w-[140px]">
                   ${getComMechSelectHtml(d, idx)}
                 </td>
-                <td class="px-3.5 py-2.5 font-mono text-[11px] text-slate-300 leading-relaxed min-w-[280px]">${escapeHtml(d.protocol)}</td>
-                <td class="px-3.5 py-2.5 text-emerald-400 text-[11px] leading-relaxed min-w-[280px]">${escapeHtml(d.downgrade)}</td>
-                <td class="px-3 py-2.5 text-center w-48 whitespace-nowrap">
-                  <div class="flex items-center justify-center gap-1 flex-nowrap">
+                <td class="px-3 py-2.5 font-mono text-[11px] text-slate-300 leading-relaxed min-w-[160px] break-words">${escapeHtml(d.protocol)}</td>
+                <td class="px-3 py-2.5 text-emerald-400 text-[11px] leading-relaxed min-w-[160px] hidden xl:table-cell break-words">${escapeHtml(d.downgrade)}</td>
+                <td class="px-2.5 py-2.5 text-center sticky right-0 z-10 bg-[#14171f] group-hover:bg-[#1a1f2b] border-l border-[#272c3a] shadow-[-6px_0_12px_-4px_rgba(0,0,0,0.45)] transition whitespace-nowrap">
+                  <div class="flex items-center justify-center gap-1 flex-wrap lg:flex-nowrap">
                     <button onclick="runComMechCmd(${idx}, 'test')" class="px-2 py-1 rounded bg-[#202533] hover:bg-[#2b3345] text-[11px] text-[#e1e4ea] border border-[#31394d] transition" title="Kiểm thử trực tiếp">Test</button>
                     ${d.enum_cmd ? `<button onclick="runComMechCmd(${idx}, 'enum')" class="px-2 py-1 rounded bg-[#1a3329] hover:bg-[#234d3c] text-[11px] text-emerald-300 border border-emerald-700/60 transition" title="Chạy Nmap Enum / Liệt kê mã hóa">Enum</button>` : ''}
                     ${d.server_cmd ? `<button onclick="runComMechCmd(${idx}, 'server')" class="px-2 py-1 rounded bg-[#1e293b] hover:bg-[#334155] text-[11px] text-teal-300 border border-teal-700/60 transition" title="Chạy Server liên tục">Server</button>` : ''}
@@ -5945,6 +5968,32 @@
 
     // 5. CAMERA DISCOVERY (AUTO-DETECT CAMERA IP)
     let _discoveredCamerasCache = [];
+    function openCameraBrowser() {
+      const ip = (document.getElementById('cfg_target_ip')?.value || '').trim();
+      if (!ip) {
+        if (typeof appendLog === 'function') appendLog('Chưa nhập IP Camera', 'warn');
+        return;
+      }
+      const httpsPort = parseInt(document.getElementById('cfg_port_https')?.value, 10) || 443;
+      const url = httpsPort === 443 ? `https://${ip}` : `https://${ip}:${httpsPort}`;
+      fetch(`${API_BASE}/api/target/open_browser`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url })
+      })
+        .then(res => res.json())
+        .then(data => {
+          if (data.status === 'ok') {
+            if (typeof appendLog === 'function') appendLog(`Đã mở ${url} bằng ${data.browser}`, 'info');
+          } else {
+            if (typeof appendLog === 'function') appendLog(`Lỗi mở trình duyệt: ${data.detail || data.message || 'unknown'}`, 'error');
+          }
+        })
+        .catch(err => {
+          if (typeof appendLog === 'function') appendLog(`Không gọi được /api/target/open_browser (cần restart backend): ${err}`, 'error');
+        });
+    }
+
     function discoverCameras() {
       const btn = document.getElementById('btn_discover_cam');
       const panel = document.getElementById('discovery_panel');

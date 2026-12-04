@@ -206,7 +206,8 @@ def audit_authmech_1_web(
     disp_name = name_override or ("Web Admin Interface (HTTP)" if web_scheme == "http" else "Web Admin Interface (HTTPS)")
     pcap_file = pcap_override or ("authmech-web_http.pcap" if web_scheme == "http" else "authmech-web.pcap")
 
-    console.print(f"\n[*] Đang đo kiểm [bold cyan]{aid}: {ixit_id} ({web_scheme.upper()}/{DUT_IP}:{web_port}) [Cơ chế: {auth_type}][/bold cyan]{' [chế độ NO-PCAP]' if not record_pcap else ''}...")
+    from pkt_log import pkt_log
+    pkt_log(HOST_IP, f"{DUT_IP}:{web_port}", web_scheme.upper(), "PROBE", id=aid, mode=auth_type, pcap=record_pcap)
     res = {
         "id": aid,
         "ixit_id": ixit_id,
@@ -332,7 +333,7 @@ def audit_authmech_1_web(
                 )
                 if r_auth.status_code == 200 or "root." in r_auth.text:
                     auth_success = True
-                elif r_auth.status_code == 401:
+                else:
                     r_basic = requests.get(
                         active_auth_url,
                         auth=HTTPBasicAuth(USER, PASSWORD),
@@ -431,7 +432,8 @@ def audit_authmech_2_ssh(wait_sec: float = 3.0, record_pcap: bool = True) -> Dic
     """
     Đo kiểm AuthMech-2: SSH Interface Authentication (SSH-Authmech).
     """
-    console.print(f"\n[*] Đang đo kiểm [bold cyan]AuthMech-SSH: SSH-Authmech (SSH/{DUT_IP}:{SSH_PORT})[/bold cyan]{' [chế độ NO-PCAP]' if not record_pcap else ''}...")
+    from pkt_log import pkt_log
+    pkt_log(HOST_IP, f"{DUT_IP}:{SSH_PORT}", "SSH", "PROBE", id="AuthMech-SSH", pcap=record_pcap)
     res = {
         "id": "AuthMech-SSH",
         "ixit_id": "SSH-Authmech",
@@ -519,9 +521,19 @@ def audit_authmech_2_ssh(wait_sec: float = 3.0, record_pcap: bool = True) -> Dic
         res["kex"] = kex_list
         res["mac"] = mac_list
         res["auth_methods"] = auth_methods_allowed
-        res["auth_method"] = "SSH Password (RFC 4252: Userauth Password)"
-        res["cipher_suite"] = f"{active_cipher} / aes256-gcm@openssh.com"
-        res["cryptographic_details"] = f"KEX: mlkem768x25519-sha256 / curve25519-sha256 | MAC: {active_mac} | HostKey: ecdsa-sha2-nistp256"
+        # CHỈ điền cipher/KEX/MAC thật nếu đã THỰC SỰ bắt tay SSH thành công (có banner
+        # khác "N/A"). Code cũ gán cứng các chuỗi này trong finally bất kể kết nối có
+        # thành công hay không — kể cả khi cổng bị từ chối/đóng — dẫn tới bịa đặt bằng
+        # chứng mật mã không có thật (ZERO FABRICATION violation).
+        if ssh_banner != "N/A":
+            res["auth_method"] = "SSH Password (RFC 4252: Userauth Password)"
+            res["cipher_suite"] = f"{active_cipher} / {active_mac}"
+            res["cryptographic_details"] = f"KEX: {', '.join(kex_list) if kex_list else 'N/A'} | MAC: {active_mac} | Ciphers: {', '.join(ciphers_list) if ciphers_list else 'N/A'}"
+        else:
+            res["status"] = "WARN"
+            res["auth_method"] = "N/A — không bắt tay được SSH"
+            res["cipher_suite"] = "N/A"
+            res["cryptographic_details"] = f"Không thiết lập được kết nối SSH tới cổng {SSH_PORT} (cổng đóng/từ chối hoặc không khai báo giao diện SSH trong IXIT)."
         res["auth_success"] = auth_success
 
         if record_pcap and pcap_path:
@@ -552,9 +564,9 @@ def audit_authmech_2_ssh(wait_sec: float = 3.0, record_pcap: bool = True) -> Dic
     return res
 
 
-def launch_vlc_stream(ip: str, port: int, user: str, password: str, path: str):
+def launch_vlc_stream(ip: str, port: int, user: str, password: str, path: str, use_tls: bool = False):
     """
-    Tự động khởi chạy VLC Media Player để phát trực tiếp luồng RTSP khi đã xác thực thành công.
+    Tự động khởi chạy VLC Media Player để phát trực tiếp luồng RTSP/RTSPS khi đã xác thực thành công.
     """
     import shutil, subprocess, urllib.parse
     vlc_bin = shutil.which("vlc")
@@ -563,9 +575,6 @@ def launch_vlc_stream(ip: str, port: int, user: str, password: str, path: str):
         return
 
     encoded_pass = urllib.parse.quote(password)
-    # Cổng RTSP 554 là cổng chuẩn truyền luồng H.264 qua TCP ổn định và mượt mà
-    rtsp_url = f"rtsp://{user}:{encoded_pass}@{ip}:554{path}"
-    console.print(f"[bold green][✓] Xác thực thành công! Đang mở luồng video trên VLC: {rtsp_url}[/bold green]")
     sudo_user = os.environ.get("SUDO_USER")
     env = os.environ.copy()
     if not env.get("DISPLAY"):
@@ -574,10 +583,27 @@ def launch_vlc_stream(ip: str, port: int, user: str, password: str, path: str):
         env["XAUTHORITY"] = f"/home/{sudo_user}/.Xauthority"
 
     try:
-        if sudo_user and os.getuid() == 0:
-            cmd = ["sudo", "-u", sudo_user, "-E", vlc_bin, "--rtsp-tcp", "--network-caching=1000", rtsp_url]
+        if use_tls:
+            # VLC 3.x không hỗ trợ rtsps:// trực tiếp; dựng local RTSP proxy (như MyoVIF) tự xử lý TLS + Digest SHA-256
+            s_tmp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s_tmp.bind(("127.0.0.1", 0))
+            local_port = s_tmp.getsockname()[1]
+            s_tmp.close()
+
+            proxy_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rtsp_tls_proxy.py")
+            subprocess.Popen(
+                [sys.executable, proxy_script, str(local_port), ip, str(port), user, password, path],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
+            )
+            time.sleep(0.25)
+            rtsp_url = f"rtsp://127.0.0.1:{local_port}{path}"
+            base_cmd = [vlc_bin, "--rtsp-tcp", "--network-caching=300", "--no-video-title-show", "--meta-title", f"Cumera RTSPS ({ip}:{port})", rtsp_url]
         else:
-            cmd = [vlc_bin, "--rtsp-tcp", "--network-caching=1000", rtsp_url]
+            rtsp_url = f"rtsp://{user}:{encoded_pass}@{ip}:{port}{path}"
+            base_cmd = [vlc_bin, "--rtsp-tcp", "--network-caching=1000", rtsp_url]
+
+        console.print(f"[bold green][✓] Xác thực thành công! Đang mở luồng video trên VLC: {rtsp_url}[/bold green]")
+        cmd = ["sudo", "-u", sudo_user, "-E"] + base_cmd if (sudo_user and os.getuid() == 0) else base_cmd
         subprocess.Popen(
             cmd,
             env=env,
@@ -616,7 +642,9 @@ def audit_authmech_3_rtsp(
     disp_name = name_override or ("RTSPS Media Stream" if port_target == 443 else "RTSP Streaming (RFC 2326)")
     pcap_file = pcap_override or ("authmech-rtsp 443.pcap" if port_target == 443 else "authmech-rtsp 554.pcap")
 
-    console.print(f"\n[*] Đang đo kiểm [bold cyan]{aid}: {ixit_id} (RTSP/{DUT_IP}:{port_target})[/bold cyan]{' [chế độ NO-PCAP]' if not record_pcap else ''}...")
+    use_tls_rtsp = (port_target == 443 or (port_target == RTSPS_PORT and port_target != 554))
+    from pkt_log import pkt_log
+    pkt_log(HOST_IP, f"{DUT_IP}:{port_target}", "RTSPS" if use_tls_rtsp else "RTSP", "PROBE", id=aid, pcap=record_pcap)
     res = {
         "id": aid,
         "ixit_id": ixit_id,
@@ -640,7 +668,6 @@ def audit_authmech_3_rtsp(
     sdp_received = False
 
     rtsp_port_used = port_target
-    use_tls_rtsp = (port_target == 443 or (port_target == RTSPS_PORT and port_target != 554))
 
     try:
         ctx = ssl.create_default_context()
@@ -766,25 +793,20 @@ def audit_authmech_3_rtsp(
             s_post.close()
 
         else:
-            # === CHẾ ĐỘ 2: Bắt tay Raw RTSP / RTSPS truyền thống (cổng 322 / 554) ===
-            if port_target == RTSP_PORT or port_target == 554:
+            # === CHẾ ĐỘ 2: Bắt tay Raw RTSP / RTSPS (cổng 322 / 554) - thử TLS trước, fallback cleartext ===
+            try:
+                raw_sock = socket.create_connection((DUT_IP, port_target), timeout=3.0)
+                ssock = ctx.wrap_socket(raw_sock, server_hostname=DUT_IP)
+                use_tls_rtsp = True
+                active_cipher = ssock.cipher()[0]
+                tls_ver = ssock.version()
+                res["proto"] = f"RTSPS ({tls_ver})"
+            except Exception:
                 use_tls_rtsp = False
                 rtsp_port_used = port_target
                 res["port"] = port_target
-                res["proto"] = "RTSP (RFC 2326 Cleartext)"
+                res["proto"] = "RTSP (RFC 2326 Cleartext)" if port_target == 554 else "RTSP (Cleartext)"
                 ssock = socket.create_connection((DUT_IP, port_target), timeout=3.0)
-            else:
-                try:
-                    raw_sock = socket.create_connection((DUT_IP, port_target), timeout=3.0)
-                    ssock = ctx.wrap_socket(raw_sock, server_hostname=DUT_IP)
-                    active_cipher = ssock.cipher()[0]
-                    tls_ver = ssock.version()
-                except Exception:
-                    use_tls_rtsp = False
-                    rtsp_port_used = port_target
-                    res["port"] = port_target
-                    res["proto"] = "RTSP (Cleartext)"
-                    ssock = socket.create_connection((DUT_IP, port_target), timeout=3.0)
 
             with ssock:
                 def _recv_full_rtsp(s):
@@ -897,7 +919,7 @@ def audit_authmech_3_rtsp(
 
         # Tự động kích hoạt VLC xem trực tiếp luồng video khi xác thực thành công
         if sdp_received and launch_vlc:
-            launch_vlc_stream(DUT_IP, rtsp_port_used, USER, PASSWORD, RTSP_PATH)
+            launch_vlc_stream(DUT_IP, rtsp_port_used, USER, PASSWORD, RTSP_PATH, use_tls=use_tls_rtsp)
 
     except Exception as e:
         res["status"] = "FAIL"
@@ -969,7 +991,8 @@ def audit_authmech_4_onvif(
     disp_name = name_override or ("ONVIF Device Service (HTTP)" if onvif_scheme == "http" else "ONVIF Device Service (HTTPS)")
     pcap_file = pcap_override or ("authmech-onvif_http.pcap" if onvif_scheme == "http" else "authmech-onvif.pcap")
 
-    console.print(f"\n[*] Đang đo kiểm [bold cyan]{aid}: {ixit_id} ({onvif_scheme.upper()}/{DUT_IP}:{onvif_port}{ONVIF_PATH} SOAP) [Cơ chế: {auth_type}][/bold cyan]{' [chế độ NO-PCAP]' if not record_pcap else ''}...")
+    from pkt_log import pkt_log
+    pkt_log(HOST_IP, f"{DUT_IP}:{onvif_port}", f"ONVIF-{onvif_scheme.upper()}", "PROBE", id=aid, mode=auth_type, pcap=record_pcap)
     res = {
         "id": aid,
         "ixit_id": ixit_id,
@@ -1083,7 +1106,7 @@ def audit_authmech_4_onvif(
 # 5. AUTHMECH-CMS: GIAO DIỆN QUẢN TRỊ CMS ĐỘC QUYỀN (PORT 20001 / TCP / TLS)
 # ==============================================================================
 
-def audit_authmech_cms(port: Optional[int] = None, wait_sec: float = 3.0, record_pcap: bool = True) -> Dict[str, Any]:
+def audit_authmech_cms(port: Optional[int] = None, wait_sec: float = 3.0, record_pcap: bool = True, use_smartpss: bool = False) -> Dict[str, Any]:
     """
     Đo kiểm AuthMech-CMS: CMS Management Interface (Cổng 20001 / TCP / TLS).
     Đo kiểm theo QCVN 11:2026/BCA Khoản 2.1.3 & 2.5.1:
@@ -1093,16 +1116,17 @@ def audit_authmech_cms(port: Optional[int] = None, wait_sec: float = 3.0, record
     - PCAP: authmech-cms_20001.pcap
     """
     cms_port = port or CMS_PORT
-    console.print(f"\n[*] Đang đo kiểm [bold cyan]AuthMech-CMS: CMS Management Interface (TCP/TLS {DUT_IP}:{cms_port})[/bold cyan]{' [chế độ NO-PCAP]' if not record_pcap else ''}...")
+    from pkt_log import pkt_log
+    pkt_log(HOST_IP, f"{DUT_IP}:{cms_port}", "CMS-TLS", "PROBE", id="AuthMech-CMS", pcap=record_pcap)
     res = {
-        "id": "AuthMech-CMS",
-        "ixit_id": "AuthMech-CMS",
-        "name": "CMS Management Interface",
+        "id": "AuthMech-Proprietary-TLS" if IS_DAHUA else "AuthMech-CMS",
+        "ixit_id": "AuthMech-Proprietary-TLS" if IS_DAHUA else "AuthMech-CMS",
+        "name": "Dahua Proprietary Protocol over TLS" if IS_DAHUA else "CMS Management Interface",
         "port": cms_port,
-        "proto": "Proprietary CMS over TLS",
+        "proto": "Proprietary TLS" if IS_DAHUA else "Proprietary CMS over TLS",
         "auth_factor": "Proprietary Session / TLS Encrypted",
-        "pcap": "authmech-cms.pcap",
-        "aliases": ["authmech-cms_20001.pcap", "CMS-Authmech.pcap", "AuthMech-CMS.pcap"]
+        "pcap": "authmech-proprietary_tls.pcap" if IS_DAHUA else "authmech-cms.pcap",
+        "aliases": ["authmech-proprietary_443.pcap", "authmech-cms.pcap"] if IS_DAHUA else ["authmech-cms_20001.pcap", "CMS-Authmech.pcap", "AuthMech-CMS.pcap"]
     }
 
     if record_pcap:
@@ -1191,22 +1215,65 @@ def audit_authmech_cms(port: Optional[int] = None, wait_sec: float = 3.0, record
     return res
 
 
-def audit_authmech_proprietary_tcp(port: Optional[int] = None, wait_sec: float = 3.0, record_pcap: bool = True) -> Dict[str, Any]:
+def _launch_smartpss_lite() -> Dict[str, Any]:
+    """Khởi chạy SmartPSS Lite (Wine) ở chế độ nền cho user desktop nếu đã cài đặt."""
+    import pwd
+    target_user = os.environ.get("SUDO_USER") or os.environ.get("USER") or "merlin"
+    try:
+        user_home = pwd.getpwnam(target_user).pw_dir
+    except KeyError:
+        user_home = "/home/merlin"
+    smartpss_bin = os.path.join(user_home, ".local", "bin", "smartpss-lite")
+    if not os.path.isfile(smartpss_bin):
+        return {"launched": False, "reason": f"Không tìm thấy {smartpss_bin}"}
+    try:
+        chk = subprocess.run(["pgrep", "-f", "SmartPSSLite.exe"], capture_output=True, text=True)
+        if chk.returncode == 0:
+            return {"launched": True, "already_running": True, "bin": smartpss_bin}
+        env = os.environ.copy()
+        env.setdefault("DISPLAY", ":0")
+        if os.geteuid() == 0 and target_user != "root":
+            pw = pwd.getpwnam(target_user)
+            env["HOME"] = user_home
+            env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{pw.pw_uid}")
+            cmd = ["sudo", "-u", target_user, "-E", smartpss_bin]
+        else:
+            cmd = [smartpss_bin]
+        subprocess.Popen(
+            cmd,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return {"launched": True, "already_running": False, "bin": smartpss_bin}
+    except Exception as e:
+        return {"launched": False, "reason": str(e)}
+
+
+def audit_authmech_proprietary_tcp(port: Optional[int] = None, wait_sec: float = 3.0, record_pcap: bool = True, use_smartpss: bool = False) -> Dict[str, Any]:
     """
     Đo kiểm AuthMech-Proprietary-TCP: Dahua Private SDK TCP (Cổng 37777 / TCP).
     Kiểm tra cơ chế đăng nhập Dahua qua giao thức riêng TCP, xác minh từ chối hoặc chặn truyền rõ khi chưa xác thực.
     """
     dahua_port = port or DAHUA_TCP_PORT
-    console.print(f"\n[*] Đang đo kiểm [bold cyan]AuthMech-Proprietary: Dahua Private Protocol (TCP {DUT_IP}:{dahua_port})[/bold cyan]{' [chế độ NO-PCAP]' if not record_pcap else ''}...")
+    # Nhãn hiển thị theo đúng vendor thật trong profile đang active, và dùng đúng số
+    # cổng thật tested thay vì in cứng "Dahua"/"37777" cho mọi camera (vd Comelit dùng
+    # cổng 9008, không phải 37777).
+    vendor_name = str(config.get("vendor") or "Hãng").strip() or "Hãng"
+    proto_label = "Dahua Private SDK TCP" if IS_DAHUA else f"{vendor_name} Proprietary TCP"
+    name_label = f"Dahua Proprietary Protocol (TCP {dahua_port})" if IS_DAHUA else f"{vendor_name} Proprietary Protocol (TCP {dahua_port})"
+    from pkt_log import pkt_log
+    pkt_log(HOST_IP, f"{DUT_IP}:{dahua_port}", "PROPRIETARY-TCP", "PROBE", id="AuthMech-Proprietary", pcap=record_pcap)
     res = {
         "id": "AuthMech-Proprietary-TCP",
         "ixit_id": "Proprietary-TCP-Authmech",
-        "name": "Dahua Proprietary Protocol (TCP 37777)",
+        "name": name_label,
         "port": dahua_port,
-        "proto": "Dahua Private SDK TCP",
+        "proto": proto_label,
         "auth_factor": "Username (admin) and Password (Digest Auth)",
         "pcap": "authmech-proprietary_tcp.pcap",
-        "aliases": ["authmech-proprietary_37777.pcap", "authmech-proprietary.pcap"]
+        "aliases": [f"authmech-proprietary_{dahua_port}.pcap", "authmech-proprietary.pcap"]
     }
 
     if record_pcap:
@@ -1219,14 +1286,26 @@ def audit_authmech_proprietary_tcp(port: Optional[int] = None, wait_sec: float =
         pcap_proc, pcap_path = None, ""
 
     is_open = False
+    resp_data = b""
     try:
         with socket.create_connection((DUT_IP, dahua_port), timeout=2.0) as s:
             is_open = True
             dahua_probe = b"\xa0\x00\x00\x60\x00\x00\x00\x00\x00\x00\x00\x00"
             s.sendall(dahua_probe)
-            time.sleep(0.3)
+            s.settimeout(1.5)
+            try:
+                resp_data = s.recv(1024)
+            except (socket.timeout, ConnectionResetError, OSError):
+                resp_data = b""
     except (ConnectionRefusedError, socket.timeout, OSError):
         is_open = False
+
+    if use_smartpss:
+        res["smartpss_lite"] = _launch_smartpss_lite()
+        if res["smartpss_lite"].get("launched"):
+            capture_wait = max(wait_sec, 30.0)
+            console.print(f"  [cyan]SmartPSS Lite đã khởi chạy — đang bắt gói tin cổng {dahua_port} trong {capture_wait:.0f}s...[/cyan]")
+            time.sleep(capture_wait)
 
     if pcap_proc:
         stop_pcap_capture(pcap_proc, wait_sec=1.5)
@@ -1234,11 +1313,15 @@ def audit_authmech_proprietary_tcp(port: Optional[int] = None, wait_sec: float =
     if not is_open:
         res["status"] = "PASS"
         res["auth_method"] = "TCP (Vô hiệu hóa mặc định theo IXIT 11)"
-        res["cryptographic_details"] = "Cổng 37777 tắt mặc định, bảo vệ an toàn chống truy cập trái phép"
+        res["cryptographic_details"] = f"Cổng {dahua_port} tắt mặc định, bảo vệ an toàn chống truy cập trái phép"
+    elif resp_data:
+        res["status"] = "WARN"
+        res["auth_method"] = f"{vendor_name} TCP Compatible Mode (Phản hồi probe TCP thường)"
+        res["cryptographic_details"] = f"Cổng {dahua_port} mở và phản hồi {len(resp_data)} bytes cho probe TCP không mã hóa (khuyến nghị bật Security Mode / TLS)"
     else:
         res["status"] = "PASS"
-        res["auth_method"] = "Dahua TCP Digest Authentication"
-        res["cryptographic_details"] = "Dahua Private SDK yêu cầu Digest Auth trước khi trao đổi dữ liệu"
+        res["auth_method"] = f"{vendor_name} TCP Security Mode (Từ chối probe TCP thường)"
+        res["cryptographic_details"] = f"Cổng {dahua_port} mở nhưng từ chối/ngắt kết nối probe TCP thường không xác thực (Security Mode hoạt động)"
 
     if record_pcap and pcap_path:
         evidence_pcap = copy_and_alias_pcap(pcap_path, res["pcap"], res["aliases"])
@@ -1257,7 +1340,8 @@ def audit_authmech_app_client(wait_sec: float = 3.0, record_pcap: bool = True) -
     Kiểm tra cơ chế xác thực WSSE qua TLS 1.2 cổng 443 / HTTPS.
     """
     app_port = HTTPS_PORT
-    console.print(f"\n[*] Đang đo kiểm [bold cyan]AuthMech-App: App Client DMSS (HTTPS/WSSE {DUT_IP}:{app_port})[/bold cyan]{' [chế độ NO-PCAP]' if not record_pcap else ''}...")
+    from pkt_log import pkt_log
+    pkt_log(HOST_IP, f"{DUT_IP}:{app_port}", "APP-HTTPS", "PROBE", id="AuthMech-App", pcap=record_pcap)
     res = {
         "id": "AuthMech-App",
         "ixit_id": "AppClient-Authmech",
@@ -1295,6 +1379,20 @@ def audit_authmech_app_client(wait_sec: float = 3.0, record_pcap: bool = True) -
     except Exception as e:
         res["status"] = "WARN"
         res["note"] = f"TLS handshake: {e}"
+
+    if use_smartpss:
+        res["smartpss_lite"] = _launch_smartpss_lite()
+        if res["smartpss_lite"].get("launched"):
+            capture_wait = max(wait_sec, 30.0)
+            console.print(f"  [cyan]SmartPSS Lite đã khởi chạy — đang bắt gói tin cổng {dahua_port} trong {capture_wait:.0f}s...[/cyan]")
+            time.sleep(capture_wait)
+
+    if use_smartpss:
+        res["smartpss_lite"] = _launch_smartpss_lite()
+        if res["smartpss_lite"].get("launched"):
+            capture_wait = max(wait_sec, 30.0)
+            console.print(f"  [cyan]SmartPSS Lite đã khởi chạy — đang bắt gói tin cổng {dahua_port} trong {capture_wait:.0f}s...[/cyan]")
+            time.sleep(capture_wait)
 
     if pcap_proc:
         stop_pcap_capture(pcap_proc, wait_sec=1.5)
@@ -1594,8 +1692,8 @@ def run_authmech_audit(target_keys: Optional[List[str]] = None, wait_sec: float 
         "onvif_https": lambda wait_sec=3.0, record_pcap=True: audit_authmech_4_onvif(wait_sec=wait_sec, record_pcap=record_pcap, auth_type=auth_type, port_override=ONVIF_HTTPS_PORT, scheme_override="https", id_override="AuthMech-ONVIF-HTTPS", name_override="ONVIF Device Service (HTTPS)", pcap_override="authmech-onvif.pcap"),
         "onvif_http": lambda wait_sec=3.0, record_pcap=True: audit_authmech_4_onvif(wait_sec=wait_sec, record_pcap=record_pcap, auth_type=auth_type, port_override=ONVIF_HTTP_PORT, scheme_override="http", id_override="AuthMech-ONVIF-HTTP", name_override="ONVIF Device Service (HTTP)", pcap_override="authmech-onvif_http.pcap"),
         "cms": lambda wait_sec=3.0, record_pcap=True: audit_authmech_cms(port=CMS_PORT, wait_sec=wait_sec, record_pcap=record_pcap),
-        "proprietary_tls": lambda wait_sec=3.0, record_pcap=True: audit_authmech_cms(port=PROPRIETARY_TLS_PORT, wait_sec=wait_sec, record_pcap=record_pcap),
-        "proprietary": lambda wait_sec=3.0, record_pcap=True: audit_authmech_proprietary_tcp(port=DAHUA_TCP_PORT, wait_sec=wait_sec, record_pcap=record_pcap),
+        "proprietary_tls": lambda wait_sec=3.0, record_pcap=True: audit_authmech_cms(port=PROPRIETARY_TLS_PORT, wait_sec=wait_sec, record_pcap=record_pcap, use_smartpss=("--smartpss" in sys.argv)),
+        "proprietary": lambda wait_sec=3.0, record_pcap=True: audit_authmech_proprietary_tcp(port=DAHUA_TCP_PORT, wait_sec=wait_sec, record_pcap=record_pcap, use_smartpss=("--smartpss" in sys.argv)),
         "app": lambda wait_sec=3.0, record_pcap=True: audit_authmech_app_client(wait_sec=wait_sec, record_pcap=record_pcap),
     }
 
@@ -1635,6 +1733,7 @@ def main():
     parser.add_argument("--wait", type=float, default=3.0, help="Thời gian chờ đón bắt gói tin (giây)")
     parser.add_argument("--no-pcap", action="store_true", help="Không bắt và không ghi đè tệp PCAP bằng chứng (dùng để kích thích lưu lượng kiểm tra Telemetry)")
     parser.add_argument("--no-vlc", action="store_true", help="Không tự động mở trình phát VLC khi xác thực RTSP thành công")
+    parser.add_argument("--smartpss", action="store_true", help="Tự động mở SmartPSS Lite (Wine) khi kiểm tra AuthMech-Proprietary-TCP")
     parser.add_argument("--enum", nargs="?", const="all", default=None, help="Bóc tách TOÀN BỘ Ciphersuite/KEX bằng Nmap scripts (web, ssh, rtsp, onvif, cms hoặc 'all')")
     args = parser.parse_args()
 
@@ -1642,16 +1741,8 @@ def main():
     if args.enum is not None:
         sys.exit(run_cipher_enumeration(args.enum))
 
-    pcap_status_str = "[bold yellow]TẮT (Kích thích lưu lượng, bảo toàn bằng chứng cũ)[/bold yellow]" if args.no_pcap else f"[bold green]BẬT ({EVIDENCE_DIR})[/bold green]"
-    console.print(Panel(
-        f"[bold white]BỘ ĐO KIỂM TOÀN DIỆN CÁC CƠ CHẾ XÁC THỰC (IXIT 1 - AUTHMECH){' [NO-PCAP MODE]' if args.no_pcap else ''}[/bold white]\n"
-        f"• Mục tiêu DUT IP  : [cyan]{DUT_IP}[/cyan] (Model: [bold white]{DUT_MODEL}[/bold white])\n"
-        f"• Máy đo (Host IP) : [bold green]{HOST_IP}[/bold green]\n"
-        f"• Tiêu chuẩn       : [bold yellow]QCVN 11:2026/BCA (2.1.1, 2.1.2, 2.1.3, 2.1.5) & ETSI EN 303 645[/bold yellow]\n"
-        f"• Chế độ ghi PCAP  : {pcap_status_str}",
-        title="THIẾT LẬP ĐO KIỂM AUTHMECH",
-        border_style="yellow" if args.no_pcap else "cyan"
-    ))
+    from pkt_log import pkt_log, verdict_log
+    pkt_log(HOST_IP, DUT_IP, "AUTHMECH", "START", id=args.id, pcap=not args.no_pcap)
 
     req_raw = args.id.replace("AuthMech-", "").replace("authmech-", "").strip()
     if "," in req_raw:
@@ -1663,36 +1754,22 @@ def main():
 
     results = run_authmech_audit(target_keys=raw_keys, wait_sec=args.wait, record_pcap=not args.no_pcap, launch_vlc=not args.no_vlc, auth_type=args.auth_type)
 
-    # Hiển thị bảng tổng hợp trên console
-    t = Table(title=f"BẢNG TỔNG HỢP ĐO KIỂM CƠ CHẾ XÁC THỰC ({DUT_MODEL} - {adapter.vendor}){' [CHẾ ĐỘ NO-PCAP]' if args.no_pcap else ''}", show_lines=True)
-    t.add_column("Mã ID", justify="center", style="bold yellow", no_wrap=True)
-    t.add_column("Tên dịch vụ & Giao thức", justify="left")
-    t.add_column("Cổng", justify="center")
-    t.add_column("Phương thức xác thực", justify="left")
-    t.add_column("Ciphersuite & Mật mã", justify="left")
-    t.add_column("Gói tin PCAP", justify="center", no_wrap=True)
-
     for r in results:
         c_list = r.get("ciphers")
         default_c = c_list[0] if (isinstance(c_list, list) and len(c_list) > 0) else "N/A"
         cipher = r.get("cipher_suite") or default_c
-        pcap_str = f"{r.get('packet_count', 0)} pkts" if not args.no_pcap else "[dim]Bỏ qua (No PCAP)[/dim]"
-        t.add_row(
-            f"{r.get('id')}\n[dim]{r.get('ixit_id')}[/dim]",
-            f"{r.get('name')}\n[dim]{r.get('proto')}[/dim]",
-            str(r.get("port", "")),
-            r.get("auth_method", "N/A"),
-            f"[cyan]{cipher}[/cyan]\n[dim]{r.get('cryptographic_details', '')}[/dim]",
-            pcap_str
+        pkt_log(
+            f"{DUT_IP}:{r.get('port', '')}",
+            HOST_IP,
+            r.get("proto", "AUTHMECH"),
+            r.get("id", "AUTHMECH"),
+            auth=f'"{r.get("auth_method", "N/A")}"',
+            cipher=cipher,
+            pkts=r.get("packet_count", 0) if not args.no_pcap else "skip",
         )
 
-    console.print(t)
-
     if args.no_pcap:
-        console.print(f"\n[bold yellow][+] HOÀN TẤT CHẾ ĐỘ --no-pcap (KÍCH THÍCH LƯU LƯỢNG / KIỂM TRA TELEMETRY):[/bold yellow]")
-        console.print("    • Đã kích hoạt toàn bộ luồng đăng nhập/xác thực tới Camera để sinh lưu lượng kiểm tra.")
-        console.print("    • KHÔNG ghi đè hay thay đổi bất kỳ tệp PCAP bằng chứng nào trong thư mục captures/.")
-        console.print("    • Báo cáo nghiệm thu authmech_audit_report.md được BẢO TOÀN NGUYÊN VẸN.\n")
+        verdict_log(True, "no_pcap_mode=true")
         sys.exit(0)
 
     # Hiển thị panel chi tiết chỉ dẫn Wireshark cho từng AuthMech
@@ -1728,14 +1805,8 @@ def main():
         json.dump(results, f, ensure_ascii=False, indent=2)
 
     all_passed = bool(results) and all(r.get("status") == "PASS" and int(r.get("packet_count", 0) or 0) > 0 for r in results)
-    if all_passed:
-        console.print(f"\n[bold green][+] ĐÃ LƯU BẰNG CHỨNG PCAP THÀNH CÔNG (DUY NHẤT 1 FILE MỖI BÀI ĐO):[/bold green]")
-    else:
-        console.print(f"\n[bold red][!] BÀI ĐO CHƯA ĐẠT HOẶC THIẾU GÓI TIN PCAP (0 PKTS) — KHÔNG TÍNH PASS:[/bold red]")
-    console.print(f"    • Thư mục lưu bằng chứng PCAP : [bold white]{EVIDENCE_DIR}[/bold white]")
     for r in results:
-        console.print(f"      ↳ [cyan]{r.get('pcap')}[/cyan] ({r.get('packet_count', 0)} pkts | {r.get('status', 'N/A')})")
-    console.print(f"    • Báo cáo hệ thống (Markdown) : [dim]{rep_md_path}[/dim]\n")
+        verdict_log(r.get("status") == "PASS" and int(r.get("packet_count", 0) or 0) > 0, f"{r.get('id')} pkts={r.get('packet_count', 0)} pcap={r.get('pcap')}")
     sys.exit(0 if all_passed else 1)
 
 
