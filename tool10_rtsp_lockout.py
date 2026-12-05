@@ -415,6 +415,7 @@ def run_custom_sequence(
     table.add_column("Độ trễ", justify="right")
 
     success_attempt_result = None
+    first_attempt_status = None
 
     for step in range(1, total_steps + 1):
         pos, t_str = limiter.wait_next()
@@ -440,6 +441,9 @@ def run_custom_sequence(
             use_tunnel=use_tunnel
         )
         lat = (time.time() - t_req) * 1000
+
+        if step == 1:
+            first_attempt_status = status
 
         is_blocked = any(kw in status for kw in ["TIMEOUT", "RESET", "REFUSED", "EMPTY_REPLY", "403 Forbidden", "429"])
         style = "green" if (is_success_step and ok and "200 OK" in status) else ("red" if is_blocked else "yellow")
@@ -467,7 +471,16 @@ def run_custom_sequence(
         else:
             console.print(f"[bold red][-] ĐÁNH GIÁ GĐ1: KHÔNG ĐẠT (FAIL) - Mật khẩu đúng tại lượt #{success_at} bị từ chối dù chưa vượt ngưỡng.[/bold red]")
     else:
-        if success_attempt_result and "200 OK" not in success_attempt_result[2]:
+        # Nếu ngay lượt #1 (trước khi có bất kỳ lần sai nào) đã bị chặn với
+        # cùng lý do, thiết bị/cổng không hề mở để kiểm chứng cơ chế khóa —
+        # không được gán công "ĐẠT - đã khóa" cho một cơ chế chưa từng hoạt
+        # động thật (ZERO FABRICATION).
+        first_was_also_blocked = bool(first_attempt_status) and any(
+            kw in first_attempt_status for kw in ["TIMEOUT", "RESET", "REFUSED", "EMPTY_REPLY", "403 Forbidden", "429"]
+        )
+        if first_was_also_blocked:
+            console.print(f"[bold yellow][!] ĐÁNH GIÁ GĐ2: KHÔNG XÁC ĐỊNH - Lượt #01 (trước khi thử sai) đã bị chặn với cùng lý do ({first_attempt_status}). Cổng/dịch vụ RTSP có vẻ đã đóng/không truy cập được từ đầu, không phải do cơ chế khóa sau {fail_count} lần sai được kích hoạt.[/bold yellow]")
+        elif success_attempt_result and "200 OK" not in success_attempt_result[2]:
             console.print(f"[bold green][+] ĐÁNH GIÁ GĐ2: ĐẠT (PASS) - Mật khẩu đúng tại lượt #{success_at} đã bị từ chối / BỊ KHÓA sau {fail_count} lần sai liên tiếp.[/bold green]")
             verdict = True
         else:

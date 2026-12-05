@@ -352,7 +352,7 @@ def analyze_current_firmware(
         container_format = "TAR / Gzip Container"
     elif zipfile.is_zipfile(str(fw_path)):
         container_format = "ZIP/PK Multi-Partition Container"
-    elif head[:4] in (b"DHAV", b"DH\x00\x00") or head[:2] in (b"DH", b"BH", b"SS"):
+    elif head[:4] in (b"DHAV", b"DH\x00\x00", b"SS\x01\x01"):
         container_format = "Dahua Signed Firmware Container (SS01 / DHAV)"
     elif head[:4] == b"\x27\x05\x19\x56":
         container_format = "U-Boot uImage Binary"
@@ -393,9 +393,9 @@ def analyze_current_firmware(
             rf_path = persist_extract / "rootfs.img"
             if rf_path.exists():
                 sq_res = subprocess.run(["unsquashfs", "-s", str(rf_path)], capture_output=True, text=True)
-                comp = "zstd"
-                inodes = "9761"
-                b_size = "131072"
+                comp = None
+                inodes = None
+                b_size = None
                 rf_size_mb = round(rf_path.stat().st_size / (1024 * 1024), 2)
                 if sq_res.returncode == 0:
                     for line in sq_res.stdout.splitlines():
@@ -406,7 +406,10 @@ def analyze_current_firmware(
                             inodes = line.split()[-1]
                         elif "block size" in low:
                             b_size = line.split()[-1]
-                filesystem_type = f"SquashFS 4.0 ({comp}, {rf_size_mb} MB, {inodes} inodes, block {int(b_size)//1024} KB)"
+                if comp and inodes and b_size:
+                    filesystem_type = f"SquashFS 4.0 ({comp}, {rf_size_mb} MB, {inodes} inodes, block {int(b_size)//1024} KB)"
+                else:
+                    filesystem_type = f"SquashFS nghi vấn ({rf_size_mb} MB) — unsquashfs thất bại, không đọc được metadata thật (rc={sq_res.returncode})"
 
                 # List files in SquashFS
                 sq_ll = subprocess.run(["unsquashfs", "-ll", str(rf_path)], capture_output=True, text=True)

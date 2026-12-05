@@ -180,6 +180,7 @@ def run_custom_sequence(
     table.add_column("Độ trễ", justify="right")
 
     success_attempt_result = None
+    first_attempt_status = None
 
     for step in range(1, total_steps + 1):
         pos, t_str = limiter.wait_next()
@@ -195,6 +196,9 @@ def run_custom_sequence(
             display_pass = f"[yellow]{SSH_USER} : {test_pass}[/yellow]"
 
         ok, status, lat = attempt_ssh_login(SSH_USER, test_pass, port=port, timeout=2.5)
+
+        if step == 1:
+            first_attempt_status = status
 
         is_blocked = any(kw in status for kw in ["TIMEOUT", "CONN_DROPPED", "BLOCKED", "Connection refused"])
         style = "green" if (is_success_step and ok) else ("red" if is_blocked else "yellow")
@@ -222,7 +226,19 @@ def run_custom_sequence(
         else:
             console.print(f"[bold red][-] ĐÁNH GIÁ GĐ1: KHÔNG ĐẠT (FAIL) - SSH từ chối mật khẩu đúng tại lượt #{success_at} dù chưa vượt ngưỡng.[/bold red]")
     else:
-        if success_attempt_result and not success_attempt_result[1]:
+        # Nếu NGAY LƯỢT #1 (trước khi có bất kỳ lần sai nào) đã bị từ chối với
+        # cùng lý do (CONN_DROPPED/TIMEOUT/Connection refused) như lượt cuối,
+        # thì việc bị từ chối không phải do cơ chế khóa sau N lần sai kích
+        # hoạt — mà do cổng/dịch vụ SSH đã đóng/không truy cập được từ đầu.
+        # Không được kết luận "ĐẠT - đã khóa" trong trường hợp này
+        # (ZERO FABRICATION: tránh gán công cho một cơ chế chưa từng được
+        # kiểm chứng là có hoạt động).
+        first_was_also_blocked = bool(first_attempt_status) and any(
+            kw in first_attempt_status for kw in ["TIMEOUT", "CONN_DROPPED", "BLOCKED", "Connection refused"]
+        )
+        if first_was_also_blocked:
+            console.print(f"[bold yellow][!] ĐÁNH GIÁ GĐ2: KHÔNG XÁC ĐỊNH - Lượt #01 (trước khi thử sai) đã bị từ chối với cùng lý do ({first_attempt_status}). Cổng/dịch vụ SSH có vẻ đã đóng/không truy cập được từ đầu, không phải do cơ chế khóa sau {fail_count} lần sai được kích hoạt.[/bold yellow]")
+        elif success_attempt_result and not success_attempt_result[1]:
             console.print(f"[bold green][+] ĐÁNH GIÁ GĐ2: ĐẠT (PASS) - Mật khẩu đúng tại lượt #{success_at} đã bị từ chối / BỊ KHÓA sau {fail_count} lần sai liên tiếp.[/bold green]")
             verdict = True
         else:

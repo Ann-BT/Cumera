@@ -485,6 +485,7 @@ def run_custom_sequence(
     table.add_column("Độ trễ", justify="right")
 
     success_attempt_result = None
+    first_attempt_status = None
 
     for step in range(1, total_steps + 1):
         pos_in_sec, t_str = limiter.wait_next()
@@ -500,6 +501,9 @@ def run_custom_sequence(
             display_pass = f"[yellow]{USER} : {test_pass}[/yellow]"
 
         ok, status, raw_preview, lat = send_onvif_request(url, USER, test_pass, auth_type=auth_mode, force_new_connection=True)
+
+        if step == 1:
+            first_attempt_status = status
 
         is_blocked = any(kw in status for kw in ["TIMEOUT", "RST", "REFUSED", "DROP", "Rate-Limited", "429", "403"])
         style = "green" if (is_success_step and ok) else ("red" if is_blocked else "yellow")
@@ -527,7 +531,16 @@ def run_custom_sequence(
         else:
             console.print(f"[bold red][-] ĐÁNH GIÁ GĐ1: KHÔNG ĐẠT (FAIL) - Mật khẩu đúng tại lượt #{success_at} bị từ chối dù chưa vượt ngưỡng.[/bold red]")
     else:
-        if success_attempt_result and (not success_attempt_result[1] or "200 OK" not in success_attempt_result[2]):
+        # Nếu ngay lượt #1 (trước khi có bất kỳ lần sai nào) đã bị chặn với
+        # cùng lý do, dịch vụ ONVIF không hề phản hồi bình thường để kiểm
+        # chứng cơ chế khóa — không được gán công "ĐẠT - đã khóa" cho một cơ
+        # chế chưa từng được quan sát hoạt động thật (ZERO FABRICATION).
+        first_was_also_blocked = bool(first_attempt_status) and any(
+            kw in first_attempt_status for kw in ["TIMEOUT", "RST", "REFUSED", "DROP", "Rate-Limited", "429", "403"]
+        )
+        if first_was_also_blocked:
+            console.print(f"[bold yellow][!] ĐÁNH GIÁ GĐ2: KHÔNG XÁC ĐỊNH - Lượt #01 (trước khi thử sai) đã bị chặn với cùng lý do ({first_attempt_status}). Dịch vụ ONVIF có vẻ không truy cập được từ đầu, không phải do cơ chế khóa sau {fail_count} lần sai được kích hoạt.[/bold yellow]")
+        elif success_attempt_result and (not success_attempt_result[1] or "200 OK" not in success_attempt_result[2]):
             console.print(f"[bold green][+] ĐÁNH GIÁ GĐ2: ĐẠT (PASS) - Mật khẩu đúng tại lượt #{success_at} đã bị từ chối / BỊ KHÓA sau {fail_count} lần sai liên tiếp.[/bold green]")
             verdict = True
         else:
