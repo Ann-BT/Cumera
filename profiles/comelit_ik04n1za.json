@@ -127,5 +127,6 @@
     "priv_pass": "",
     "auth_protocol": "SHA256",
     "priv_protocol": "AES128"
-  }
+  },
+  "web_login_protocol_notes": "Thiết bị KHÔNG dùng HTTP Basic/Digest Auth trên endpoint '/' (luôn trả 200 OK bất kể có Authorization hay không — đã xác minh thủ công 2026-12-05). Đăng nhập thật qua Web Portal (Vue SPA) dùng 2 endpoint riêng của hãng: GET /ReqLogin_I (trả XML <sessionId>/<nonce>), sau đó POST /DoLogin_I (payload JSON, header Authorization bị ép null — xem adapters/__init__.py get_camera_adapter, chưa có adapter nào hỗ trợ giao thức này). Do đó AuthMech-Web, Module 5 (API access control) và các bài lockout Web/SSH/RTSP hiện báo KHÔNG XÁC ĐỊNH cho thiết bị này — không phải lỗi tool, mà do chưa có adapter riêng cho giao thức ReqLogin_I/DoLogin_I. Thuật toán băm mật khẩu thật trong DoLogin_I CHƯA xác định được (không dò tiếp qua trial-and-error trên DoLogin_I vì có rủi ro thật bị tính vào bộ đếm khóa tài khoản)."
 }

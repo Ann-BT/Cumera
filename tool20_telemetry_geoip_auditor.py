@@ -477,12 +477,18 @@ class FlowStats:
 
 
 def get_target_mac(target_ip: str) -> str:
-    """Lấy địa chỉ MAC của thiết bị mục tiêu từ bảng ARP/Neighbor."""
+    """Lấy địa chỉ MAC của thiết bị mục tiêu từ bảng ARP/Neighbor (Linux: ip neigh, Windows: arp -a)."""
     try:
-        out = subprocess.check_output(f"ip neigh show {target_ip}", shell=True, text=True)
-        m = re.search(r'lladdr\s+([0-9a-fA-F:]{17})', out)
-        if m:
-            return m.group(1).lower()
+        if sys.platform == "win32":
+            out = subprocess.check_output(["arp", "-a", target_ip], text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+            m = re.search(r'([0-9a-fA-F]{2}-[0-9a-fA-F]{2}-[0-9a-fA-F]{2}-[0-9a-fA-F]{2}-[0-9a-fA-F]{2}-[0-9a-fA-F]{2})', out)
+            if m:
+                return m.group(1).replace("-", ":").lower()
+        else:
+            out = subprocess.check_output(f"ip neigh show {target_ip}", shell=True, text=True)
+            m = re.search(r'lladdr\s+([0-9a-fA-F:]{17})', out)
+            if m:
+                return m.group(1).lower()
     except Exception:
         pass
     return config.get("target_camera", {}).get("mac", "")
@@ -1308,7 +1314,7 @@ def run_live_audit(
                 ev["wireshark_filter"],
             )
         console.print(ev_tbl)
-    console.print(f"[bold green][+] Đã lưu PCAP 10p tại:[/bold green] {pcap_path}")
+    console.print(f"[bold green][+] Đã lưu PCAP tại:[/bold green] {pcap_path}")
     console.print(f"\n[bold green][+] Đã lưu báo cáo kỹ thuật tại:[/bold green] {REPORT_MD_PATH}")
     console.print(f"[bold green][+] Đã lưu bằng chứng JSON tại:[/bold green] {EVIDENCE_JSON_PATH}\n")
     return 0

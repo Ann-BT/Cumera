@@ -34,6 +34,7 @@ os.makedirs(CAPTURES_DIR, exist_ok=True)
 if TOOLKIT_DIR not in sys.path:
     sys.path.insert(0, TOOLKIT_DIR)
 from toolkit_config import CONF_PATH, get_service_ports, get_target_info, load_config
+from pcap_recorder import detect_outbound_interface
 
 CONFIG = load_config()
 _target_info = get_target_info(CONFIG)
@@ -45,18 +46,6 @@ PASS = _target_info["password"]
 RTSP_PORT = int(_sp["rtsp"])
 RTSPS_PORT = int(_sp["rtsps"])
 RTSP_PATH = _sp["rtsp_path"]
-
-def detect_outbound_interface(dest_ip: str) -> str:
-    """Finds the network interface routed to dest_ip."""
-    try:
-        cmd = f"ip route get {dest_ip}"
-        out = subprocess.check_output(cmd, shell=True, text=True)
-        m = re.search(r'dev\s+([a-zA-Z0-9_\-]+)', out)
-        if m:
-            return m.group(1)
-    except Exception:
-        pass
-    return "enp3s0"
 
 def detect_open_rtsp_ports(ip: str) -> List[Tuple[int, bool]]:
     """Detects which RTSP ports are currently listening."""

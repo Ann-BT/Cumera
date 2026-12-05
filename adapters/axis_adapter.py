@@ -94,11 +94,16 @@ def verify_signature_openssl(pem_path: str, sig_path: str, data_path: str) -> Di
 
 def find_candidate_pubkeys_in_squashfs(rootfs_path: str, signing_domain: str) -> List[str]:
     """List candidate PEM public key paths inside an unencrypted SquashFS image."""
-    res = subprocess.run(
-        ["unsquashfs", "-ll", rootfs_path],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        res = subprocess.run(
+            ["unsquashfs", "-ll", rootfs_path],
+            capture_output=True,
+            text=True,
+        )
+    except (FileNotFoundError, OSError):
+        # unsquashfs không có trên hệ thống này (ví dụ Windows) — trả về rỗng
+        # thay vì để crash lan ra ngoài.
+        return []
     if res.returncode != 0:
         return []
 
@@ -367,10 +372,11 @@ class AxisCameraAdapter(BaseCameraAdapter):
             if rootfs_extracted and rootfs_extracted.exists():
                 rf_stat = rootfs_extracted.stat()
                 rf_size = rf_stat.st_size
-                rf_comp = "zstd"
-                rf_block = 131072
-                rf_inodes = 9761
+                rf_comp = None
+                rf_block = None
+                rf_inodes = None
                 rf_count = 0
+                unsquashfs_ok = False
                 try:
                     sq_s = subprocess.run(["unsquashfs", "-s", str(rootfs_extracted)], capture_output=True, text=True)
                     if sq_s.returncode == 0:
@@ -385,6 +391,12 @@ class AxisCameraAdapter(BaseCameraAdapter):
                     sq_ll = subprocess.run(["unsquashfs", "-ll", str(rootfs_extracted)], capture_output=True, text=True)
                     if sq_ll.returncode == 0:
                         rf_count = len(sq_ll.stdout.splitlines())
+                    unsquashfs_ok = rf_comp is not None and rf_block is not None and rf_inodes is not None
+                except (FileNotFoundError, OSError):
+                    # unsquashfs không tồn tại trên hệ thống này (ví dụ Windows
+                    # không có bản unsquashfs) — không được dùng số liệu mẫu cứng
+                    # để giả làm kết quả đo thật (ZERO FABRICATION).
+                    pass
                 except Exception:
                     pass
 
@@ -395,9 +407,9 @@ class AxisCameraAdapter(BaseCameraAdapter):
                     "offset_hex": "0x00000000",
                     "size_bytes": rf_size,
                     "size_mb": round(rf_size / (1024 * 1024), 2),
-                    "compression": f"{rf_comp} (Block size: {rf_block // 1024} KB)",
-                    "inodes_count": rf_inodes,
-                    "extracted_status": f"Đã trích xuất ({rf_count} tệp/thư mục)",
+                    "compression": f"{rf_comp} (Block size: {rf_block // 1024} KB)" if unsquashfs_ok else "Không xác định (unsquashfs không chạy được trên hệ thống này)",
+                    "inodes_count": rf_inodes if unsquashfs_ok else None,
+                    "extracted_status": f"Đã trích xuất ({rf_count} tệp/thư mục)" if unsquashfs_ok else "Không trích xuất được (thiếu công cụ unsquashfs)",
                     "details": "Phân vùng hệ điều hành chính (Linux RootFS), chứa chứng thư số và khóa công khai /usr/share/upgrade/"
                 })
 

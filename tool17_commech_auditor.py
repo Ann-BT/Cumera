@@ -99,7 +99,7 @@ SSLKEYLOG_PATH = os.path.join(CAPTURES_DIR, "sslkeys.log")
 os.environ["SSLKEYLOGFILE"] = SSLKEYLOG_PATH
 
 sys.path.insert(0, TOOLKIT_DIR)
-from pcap_recorder import start_pcap_capture as _orig_start_pcap_capture, stop_pcap_capture
+from pcap_recorder import start_pcap_capture as _orig_start_pcap_capture, stop_pcap_capture, find_wireshark_tool_bin, find_nmap_bin
 
 RECORD_PCAP: bool = True
 
@@ -365,7 +365,7 @@ def get_pcap_packet_count(pcap_path: str) -> int:
     """Đếm số lượng gói tin thực tế trong file PCAP bằng capinfos hoặc tshark."""
     if not pcap_path or not os.path.exists(pcap_path) or os.path.getsize(pcap_path) <= 32:
         return 0
-    capinfos_bin = shutil.which("capinfos") or "/usr/sbin/capinfos" or "/usr/bin/capinfos"
+    capinfos_bin = find_wireshark_tool_bin("capinfos")
     try:
         cmd = [capinfos_bin, "-c", pcap_path]
         out = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, text=True)
@@ -374,7 +374,7 @@ def get_pcap_packet_count(pcap_path: str) -> int:
                 return int(line.split(":")[-1].strip())
     except Exception:
         pass
-    tshark_bin = shutil.which("tshark") or "/usr/sbin/tshark" or "/usr/bin/tshark"
+    tshark_bin = find_wireshark_tool_bin("tshark")
     try:
         cmd = [tshark_bin, "-r", pcap_path, "-T", "fields", "-e", "frame.number"]
         out = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, text=True)
@@ -1474,7 +1474,7 @@ def _query_samba_active_session(dut_ip: str) -> Optional[Dict[str, str]]:
 def _summarize_smb_pcap_session(pcap_path: str) -> Dict[str, Any]:
     """Dùng tshark kiểm tra các bước SMB2/3 (Negotiate, Session Setup, Tree Connect, Encrypted) trong PCAP."""
     summary = {"negotiate_rsp": False, "session_setup": False, "tree_connect": False, "encrypted": False}
-    tshark_bin = shutil.which("tshark") or "/usr/bin/tshark"
+    tshark_bin = find_wireshark_tool_bin("tshark")
     if not pcap_path or not os.path.exists(pcap_path) or not os.path.exists(tshark_bin):
         return summary
     try:
@@ -2482,7 +2482,7 @@ def _extract_ssh_kex_from_pcap(pcap_path: str, dut_ip: str) -> Optional[Dict[str
     """Dùng tshark trích xuất banner SSH và KEXINIT của DUT từ tệp PCAP đang ghi."""
     if not pcap_path or not os.path.exists(pcap_path) or os.path.getsize(pcap_path) <= 40:
         return None
-    tshark_bin = shutil.which("tshark") or "/usr/bin/tshark"
+    tshark_bin = find_wireshark_tool_bin("tshark")
     if not os.path.exists(tshark_bin):
         return None
     try:
@@ -3528,7 +3528,25 @@ def audit_commech_cms_port(port: Optional[int] = None, wait_sec: float = 3.0, re
 
 
 def _launch_smartpss_lite() -> Dict[str, Any]:
-    """Khởi chạy SmartPSS Lite (Wine) ở chế độ nền cho user desktop nếu đã cài đặt."""
+    """Khởi chạy SmartPSS Lite — native .exe trên Windows, hoặc qua Wine ở chế độ nền trên Linux."""
+    if sys.platform == "win32":
+        candidates = [
+            os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "SmartPSS Lite", "SmartPSSLite.exe"),
+            os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "SmartPSS Lite", "SmartPSSLite.exe"),
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "SmartPSS Lite", "SmartPSSLite.exe"),
+        ]
+        smartpss_bin = next((p for p in candidates if p and os.path.isfile(p)), None)
+        if not smartpss_bin:
+            return {"launched": False, "reason": f"Không tìm thấy SmartPSSLite.exe (đã thử: {', '.join(candidates)})"}
+        try:
+            chk = subprocess.run(["tasklist", "/FI", "IMAGENAME eq SmartPSSLite.exe"], capture_output=True, text=True)
+            if "SmartPSSLite.exe" in chk.stdout:
+                return {"launched": True, "already_running": True, "bin": smartpss_bin}
+            subprocess.Popen([smartpss_bin], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return {"launched": True, "already_running": False, "bin": smartpss_bin}
+        except Exception as e:
+            return {"launched": False, "reason": str(e)}
+
     import pwd
     target_user = os.environ.get("SUDO_USER") or os.environ.get("USER") or "merlin"
     try:
@@ -3852,7 +3870,7 @@ def run_cipher_enumeration(enum_target: str = "all") -> int:
                 targets.append(("ComMech-ONVIF", "ONVIF Management Interface", ONVIF_HTTPS_PORT, "ssl-enum-ciphers"))
             include_snmp = True
 
-    nmap_bin = shutil.which("nmap") or "/usr/bin/nmap"
+    nmap_bin = find_nmap_bin()
     if targets and not os.path.exists(nmap_bin):
         console.print("[bold red][!] Lỗi: Không tìm thấy lệnh 'nmap' trên hệ thống.[/bold red]")
         if not include_snmp:

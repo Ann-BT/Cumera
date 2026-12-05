@@ -206,12 +206,17 @@ def auto_discover_login_portal(
             pass
 
     if not login_mech:
+        # KHÔNG xác minh được cơ chế xác thực thật (không có adapter API khớp,
+        # không có WWW-Authenticate/401 từ thiết bị) — tuyệt đối không khẳng
+        # định "HTTP Basic/Web Challenge" như một kết quả đã đo được, vì nhiều
+        # camera (ví dụ dòng dùng /ReqLogin_I + /DoLogin_I) có cơ chế đăng nhập
+        # JSON/XML riêng của hãng không theo chuẩn HTTP Auth (ZERO FABRICATION).
         login_mech = {
-            "mode": "http_auth",
+            "mode": "unconfirmed",
             "endpoint": discovered_portal["path"],
             "name": f"Giao diện Đăng nhập ({discovered_portal['path']})",
-            "auth_type": "HTTP Basic / Web Challenge",
-            "realm": "Camera Realm",
+            "auth_type": "KHÔNG XÁC ĐỊNH — không phát hiện WWW-Authenticate/401; có thể dùng API đăng nhập riêng của hãng (JSON/XML)",
+            "realm": "N/A",
             "input_fields": ["Username", "Password"]
         }
 

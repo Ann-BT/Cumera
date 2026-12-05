@@ -45,6 +45,30 @@ CORRECT_PASS = _target_info["password"]
 
 GLOBAL_PCAP_FILE = ""
 _WEB_TARGET_CACHE = {}
+_AUTH_GATE_CACHE = {}
+
+
+def _endpoint_actually_gates_auth(url: str, timeout: float = 2.5) -> bool:
+    """
+    Gửi 1 request KHÔNG kèm bất kỳ thông tin xác thực nào tới endpoint.
+    Nếu endpoint vẫn trả HTTP 200 dù không có Authorization, thì mã 200 khi
+    sau đó thử Basic/Digest Auth (đúng hay sai) KHÔNG phải minh chứng xác
+    thực thành công — nhiều camera (ví dụ dòng SPA tự xử lý login qua API
+    JSON riêng, không dùng HTTP Auth) luôn trả 200 cho trang tĩnh bất kể có
+    header Authorization hay không. Tránh báo khống "đăng nhập thành công"
+    (ZERO FABRICATION).
+    """
+    if url in _AUTH_GATE_CACHE:
+        return _AUTH_GATE_CACHE[url]
+    gated = True
+    try:
+        r = requests.get(url, verify=False, timeout=timeout, headers={"Connection": "close"})
+        if r.status_code == 200:
+            gated = False
+    except Exception:
+        gated = True
+    _AUTH_GATE_CACHE[url] = gated
+    return gated
 
 
 def _resolve_web_auth_target(port: int) -> Tuple[str, str]:
@@ -122,7 +146,9 @@ def attempt_web_login(username: str, password: str, port: int = 443, timeout: fl
             )
             elapsed = (time.time() - t_start) * 1000
             if res.status_code == 200:
-                return True, f"HTTP {res.status_code} OK (Digest thành công)", elapsed
+                if _endpoint_actually_gates_auth(auth_url):
+                    return True, f"HTTP {res.status_code} OK (Digest thành công)", elapsed
+                return False, "KHÔNG XÁC ĐỊNH — endpoint trả 200 OK ngay cả không có Authorization, không phải minh chứng Digest đúng", elapsed
             elif res.status_code in (403, 429):
                 return False, f"HTTP {res.status_code} (BỊ KHÓA / Rate Limited)", elapsed
             return False, f"HTTP {res.status_code} Unauthorized", elapsed
@@ -137,7 +163,9 @@ def attempt_web_login(username: str, password: str, port: int = 443, timeout: fl
         )
         elapsed = (time.time() - t_start) * 1000
         if res.status_code == 200:
-            return True, f"HTTP {res.status_code} OK (Đăng nhập thành công)", elapsed
+            if _endpoint_actually_gates_auth(auth_url):
+                return True, f"HTTP {res.status_code} OK (Đăng nhập thành công)", elapsed
+            return False, "KHÔNG XÁC ĐỊNH — endpoint trả 200 OK ngay cả không có Authorization, không phải minh chứng đăng nhập đúng (có thể DUT dùng API đăng nhập riêng, không theo HTTP Auth)", elapsed
         elif res.status_code == 401 and auth_type == "auto":
             # Fallback HTTP Digest
             t_d_start = time.time()
@@ -150,7 +178,9 @@ def attempt_web_login(username: str, password: str, port: int = 443, timeout: fl
             )
             elapsed_d = (time.time() - t_d_start) * 1000
             if res_d.status_code == 200:
-                return True, f"HTTP {res_d.status_code} OK (Digest thành công)", elapsed_d
+                if _endpoint_actually_gates_auth(auth_url):
+                    return True, f"HTTP {res_d.status_code} OK (Digest thành công)", elapsed_d
+                return False, "KHÔNG XÁC ĐỊNH — endpoint trả 200 OK ngay cả không có Authorization, không phải minh chứng Digest đúng", elapsed_d
             return False, f"HTTP {res_d.status_code} Unauthorized", elapsed_d
         elif res.status_code in (403, 429):
             return False, f"HTTP {res.status_code} (BỊ KHÓA / Rate Limited)", elapsed

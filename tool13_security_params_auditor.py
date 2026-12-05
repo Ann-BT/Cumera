@@ -388,6 +388,36 @@ def audit_api_access_control_and_credentials(ip):
     leak_detected = False
     raw_evidence_list = []
     all_blocked = True
+    inconclusive_count = 0
+
+    def _send_raw(endpoint, method, payload):
+        s = socket.create_connection((ip, 443), timeout=2.5)
+        ss = SSL_CTX.wrap_socket(s, server_hostname=ip)
+        if method == "POST":
+            req_text = f"POST {endpoint} HTTP/1.1\r\nHost: {ip}\r\nContent-Type: application/json\r\nContent-Length: {len(payload)}\r\nConnection: close\r\n\r\n{payload}"
+        else:
+            req_text = f"GET {endpoint} HTTP/1.1\r\nHost: {ip}\r\nConnection: close\r\nUser-Agent: SecurityAuditClient/1.0\r\n\r\n"
+        ss.sendall(req_text.encode())
+        resp_bytes = b""
+        while True:
+            b = ss.recv(2048)
+            if not b: break
+            resp_bytes += b
+        ss.close()
+        return req_text, resp_bytes
+
+    # Request đối chứng (payload JSON vô nghĩa, không khớp bất kỳ API thật nào).
+    # Dùng để phát hiện trường hợp thiết bị chỉ trả lỗi "không nhận diện được
+    # request" (generic parse-error) giống nhau cho MỌI payload — khi đó HTTP
+    # 400 không phải minh chứng kiểm soát truy cập, mà chỉ là do bài test dùng
+    # sai hình dạng API của hãng này; không được chấm FAIL trong trường hợp đó
+    # (tránh kết luận sai lệch / ZERO FABRICATION).
+    baseline_resp = b""
+    try:
+        _, baseline_resp = _send_raw("/", "POST", '{"__cumera_control_probe__":true}')
+    except Exception:
+        baseline_resp = b""
+    baseline_body = baseline_resp.split(b"\r\n\r\n", 1)[-1].strip()
 
     for item in api_queries:
         name = item[0]
@@ -395,21 +425,10 @@ def audit_api_access_control_and_credentials(ip):
         endpoint = item[2]
         payload = item[3]
         try:
-            s = socket.create_connection((ip, 443), timeout=2.5)
-            ss = SSL_CTX.wrap_socket(s, server_hostname=ip)
-            if method == "POST":
-                req_text = f"POST {endpoint} HTTP/1.1\r\nHost: {ip}\r\nContent-Type: application/json\r\nContent-Length: {len(payload)}\r\nConnection: close\r\n\r\n{payload}"
-            else:
-                req_text = f"GET {endpoint} HTTP/1.1\r\nHost: {ip}\r\nConnection: close\r\nUser-Agent: SecurityAuditClient/1.0\r\n\r\n"
-            ss.sendall(req_text.encode())
-            resp_bytes = b""
-            while True:
-                b = ss.recv(2048)
-                if not b: break
-                resp_bytes += b
-            ss.close()
+            req_text, resp_bytes = _send_raw(endpoint, method, payload)
             resp_str = resp_bytes.decode('utf-8', errors='ignore')
             first_line = resp_str.split("\r\n")[0] if resp_str else "NO_RESPONSE"
+            resp_body = resp_bytes.split(b"\r\n\r\n", 1)[-1].strip()
 
             # Kiểm tra xem có lộ mật khẩu dạng rõ không
             if DUT_PASS.encode() in resp_bytes:
@@ -421,6 +440,14 @@ def audit_api_access_control_and_credentials(ip):
             elif any(c in first_line for c in ["401", "403", "404"]) or "-40401" in resp_str or "-40210" in resp_str:
                 print(f"    • {name:36s}: Từ chối truy cập ({first_line}) [CHẶN AN TOÀN - PASS]")
                 masking_results[name] = "BLOCKED"
+            elif baseline_body and resp_body == baseline_body:
+                # Phản hồi giống hệt request đối chứng vô nghĩa => thiết bị không
+                # nhận diện được hình dạng API này, không phải bằng chứng rò rỉ
+                # hay chặn truy cập thật. Báo trung thực là chưa xác định được.
+                inconclusive_count += 1
+                all_blocked = False
+                print(f"    • {name:36s}: Phản hồi giống request đối chứng vô nghĩa ({first_line}) [KHÔNG XÁC ĐỊNH — endpoint không khớp API thật của thiết bị]")
+                masking_results[name] = "INCONCLUSIVE_WRONG_ENDPOINT"
             else:
                 all_blocked = False
                 print(f"    • {name:36s}: Phản hồi bất thường ({first_line}) [FAIL]")
@@ -438,7 +465,10 @@ def audit_api_access_control_and_credentials(ip):
             masking_results[name] = "DISCONNECTED_SAFE"
 
     passed = (not leak_detected) and all_blocked
-    print(f"\n[*] KẾT LUẬN MÔ-ĐUN 5: {'[ĐẠT] - 100% các API quản trị từ chối truy cập chưa xác thực (HTTP 401), bảo vệ bí mật thông tin tài khoản' if passed else '[KHÔNG ĐẠT] - Phát hiện bất thường trong kiểm soát truy cập API'}")
+    if not leak_detected and not passed and inconclusive_count == len(api_queries):
+        print(f"\n[*] KẾT LUẬN MÔ-ĐUN 5: [KHÔNG XÁC ĐỊNH] - Toàn bộ {inconclusive_count} API thử nghiệm đều dùng hình dạng request không khớp với API thật của thiết bị này (phản hồi giống request đối chứng vô nghĩa). KHÔNG đủ căn cứ để kết luận ĐẠT hay KHÔNG ĐẠT — cần xác định đúng API quản trị thật của hãng để đo kiểm lại.")
+    else:
+        print(f"\n[*] KẾT LUẬN MÔ-ĐUN 5: {'[ĐẠT] - 100% các API quản trị từ chối truy cập chưa xác thực (HTTP 401), bảo vệ bí mật thông tin tài khoản' if passed else '[KHÔNG ĐẠT] - Phát hiện bất thường trong kiểm soát truy cập API'}")
     return passed, masking_results, raw_evidence_list
 
 # ==============================================================================
@@ -452,6 +482,13 @@ def generate_technical_report(m1_res, m2_res, m3_res, m4_res, m5_res, ip):
     m3_pass, m3_raw = m3_res
     m4_pass, cert_data, m4_raw = m4_res
     m5_pass, masking_data, m5_raw = m5_res
+    m5_inconclusive = bool(masking_data) and all(v == "INCONCLUSIVE_WRONG_ENDPOINT" for v in masking_data.values())
+    if m5_inconclusive:
+        m5_status = "KHÔNG XÁC ĐỊNH"
+        m5_behavior = "Toàn bộ truy vấn nhận lỗi 'Invalid Request' giống request đối chứng vô nghĩa — endpoint không khớp API thật của hãng, chưa đo được gì"
+    else:
+        m5_status = "ĐẠT" if m5_pass else "KHÔNG ĐẠT"
+        m5_behavior = "100% truy vấn bị từ chối với HTTP 401 Unauthorized (Lỗi -40401), che giấu mật khẩu"
 
     audit_summary = [
         {
@@ -486,8 +523,8 @@ def generate_technical_report(m1_res, m2_res, m3_res, m4_res, m5_res, ip):
             "stt": 5,
             "title": "Kiểm soát truy cập API & Bảo vệ thông tin xác thực",
             "vector": "Gửi 6 truy vấn unauthenticated tới API quản trị (User, Security Question, SD, Email, SFTP, SNMP)",
-            "behavior": "100% truy vấn bị từ chối với HTTP 401 Unauthorized (Lỗi -40401), che giấu mật khẩu",
-            "status": "ĐẠT" if m5_pass else "KHÔNG ĐẠT"
+            "behavior": m5_behavior,
+            "status": m5_status
         }
     ]
 

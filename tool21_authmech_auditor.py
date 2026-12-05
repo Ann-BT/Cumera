@@ -49,7 +49,7 @@ from rich.panel import Panel
 
 # Nạp module ghi bắt gói tin PCAP và cấu hình chuẩn của toolkit
 sys.path.insert(0, BASE_DIR)
-from pcap_recorder import start_pcap_capture, stop_pcap_capture, display_wireshark_panel, SSLKEYLOG_PATH
+from pcap_recorder import start_pcap_capture, stop_pcap_capture, display_wireshark_panel, SSLKEYLOG_PATH, find_wireshark_tool_bin, find_nmap_bin
 from toolkit_config import (
     CONF_PATH as CONFIG_PATH,
     detect_host_network,
@@ -131,7 +131,7 @@ def get_pcap_packet_count(pcap_path: str) -> int:
     """Đếm số lượng gói tin thực tế trong file PCAP bằng capinfos hoặc tshark."""
     if not pcap_path or not os.path.exists(pcap_path) or os.path.getsize(pcap_path) <= 32:
         return 0
-    capinfos_bin = shutil.which("capinfos") or "/usr/sbin/capinfos" or "/usr/bin/capinfos"
+    capinfos_bin = find_wireshark_tool_bin("capinfos")
     try:
         cmd = [capinfos_bin, "-c", pcap_path]
         out = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, text=True)
@@ -140,7 +140,7 @@ def get_pcap_packet_count(pcap_path: str) -> int:
                 return int(line.split(":")[-1].strip())
     except Exception:
         pass
-    tshark_bin = shutil.which("tshark") or "/usr/sbin/tshark" or "/usr/bin/tshark"
+    tshark_bin = find_wireshark_tool_bin("tshark")
     try:
         cmd = [tshark_bin, "-r", pcap_path, "-T", "fields", "-e", "frame.number"]
         out = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, text=True)
@@ -1216,7 +1216,25 @@ def audit_authmech_cms(port: Optional[int] = None, wait_sec: float = 3.0, record
 
 
 def _launch_smartpss_lite() -> Dict[str, Any]:
-    """Khởi chạy SmartPSS Lite (Wine) ở chế độ nền cho user desktop nếu đã cài đặt."""
+    """Khởi chạy SmartPSS Lite — native .exe trên Windows, hoặc qua Wine ở chế độ nền trên Linux."""
+    if sys.platform == "win32":
+        candidates = [
+            os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "SmartPSS Lite", "SmartPSSLite.exe"),
+            os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "SmartPSS Lite", "SmartPSSLite.exe"),
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "SmartPSS Lite", "SmartPSSLite.exe"),
+        ]
+        smartpss_bin = next((p for p in candidates if p and os.path.isfile(p)), None)
+        if not smartpss_bin:
+            return {"launched": False, "reason": f"Không tìm thấy SmartPSSLite.exe (đã thử: {', '.join(candidates)})"}
+        try:
+            chk = subprocess.run(["tasklist", "/FI", "IMAGENAME eq SmartPSSLite.exe"], capture_output=True, text=True)
+            if "SmartPSSLite.exe" in chk.stdout:
+                return {"launched": True, "already_running": True, "bin": smartpss_bin}
+            subprocess.Popen([smartpss_bin], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return {"launched": True, "already_running": False, "bin": smartpss_bin}
+        except Exception as e:
+            return {"launched": False, "reason": str(e)}
+
     import pwd
     target_user = os.environ.get("SUDO_USER") or os.environ.get("USER") or "merlin"
     try:
@@ -1527,7 +1545,7 @@ def run_cipher_enumeration(enum_target: str = "all") -> int:
     TOÀN BỘ danh mục Ciphersuite, KEX, MAC được máy chủ hỗ trợ trên các cổng AuthMech.
     Giúp kiểm định viên chụp ảnh đối soát toàn bộ danh mục ciphersuite theo IXIT 1.
     """
-    nmap_bin = shutil.which("nmap") or "/usr/bin/nmap"
+    nmap_bin = find_nmap_bin()
     if not os.path.exists(nmap_bin):
         console.print("[bold red][!] Lỗi: Không tìm thấy lệnh 'nmap' trên hệ thống.[/bold red]")
         return 1

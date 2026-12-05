@@ -21,20 +21,52 @@ SSLKEYLOG_PATH = os.path.join(CAPTURES_DIR, "sslkeys.log")
 os.makedirs(CAPTURES_DIR, exist_ok=True)
 os.environ["SSLKEYLOGFILE"] = SSLKEYLOG_PATH
 
-def _find_tshark_bin() -> str:
-    """Resolve tshark executable across Linux, macOS, and Windows."""
+def find_wireshark_tool_bin(tool_name: str) -> str:
+    """
+    Resolve a Wireshark-suite executable (tshark/capinfos/...) across Linux,
+    macOS, and Windows. Trả về đường dẫn thật nếu tìm thấy; nếu không, trả về
+    tên lệnh trần (KHÔNG trả bừa một đường dẫn /usr/... cứng — trên Windows
+    điều đó không tồn tại và khiến lỗi bị che giấu sai chỗ).
+    """
     import shutil
-    found = shutil.which("tshark")
+    found = shutil.which(tool_name)
     if found:
         return found
     if sys.platform == "win32":
-        for p in [
-            r"C:\Program Files\Wireshark\tshark.exe",
-            r"C:\Program Files (x86)\Wireshark\tshark.exe",
-        ]:
+        exe = tool_name if tool_name.lower().endswith(".exe") else f"{tool_name}.exe"
+        for base in (r"C:\Program Files\Wireshark", r"C:\Program Files (x86)\Wireshark"):
+            p = os.path.join(base, exe)
             if os.path.exists(p):
                 return p
-    return "tshark"
+    else:
+        for base in ("/usr/bin", "/usr/sbin", "/usr/local/bin"):
+            p = os.path.join(base, tool_name)
+            if os.path.exists(p):
+                return p
+    return tool_name
+
+
+def find_nmap_bin() -> str:
+    """Resolve the nmap executable across Linux, macOS, and Windows."""
+    import shutil
+    found = shutil.which("nmap")
+    if found:
+        return found
+    if sys.platform == "win32":
+        for p in (r"C:\Program Files (x86)\Nmap\nmap.exe", r"C:\Program Files\Nmap\nmap.exe"):
+            if os.path.exists(p):
+                return p
+        return "nmap.exe"
+    for base in ("/usr/bin", "/usr/local/bin"):
+        p = os.path.join(base, "nmap")
+        if os.path.exists(p):
+            return p
+    return "nmap"
+
+
+def _find_tshark_bin() -> str:
+    """Resolve tshark executable across Linux, macOS, and Windows."""
+    return find_wireshark_tool_bin("tshark")
 
 
 def detect_outbound_interface(dest_ip: str) -> str:
