@@ -1477,11 +1477,11 @@ def start_web_server(client: ONVIFClient, port: int = 8899):
 
     def open_browser():
         time.sleep(1.0)
-        browsers = ["/usr/bin/vivaldi", "/usr/bin/google-chrome", "/usr/bin/chromium", "xdg-open"]
-        for b in browsers:
-            if subprocess.run(["which", b.split()[0]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-                subprocess.Popen([b, server_url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                break
+        import webbrowser
+        try:
+            webbrowser.open(server_url)
+        except Exception:
+            pass
 
     threading.Thread(target=open_browser, daemon=True).start()
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

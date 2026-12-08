@@ -498,12 +498,15 @@ def probe_udp_services(ip: str) -> Dict[int, Dict[str, Any]]:
 # --------------------------------------------------------------------------
 def scan_ports_with_nmap(ip: str) -> Optional[List[int]]:
     """Runs high-speed Nmap port scan across all 65535 TCP ports if nmap is installed."""
-    import shutil
     import subprocess
-    if not shutil.which("nmap"):
-        return None
+    from pcap_recorder import find_nmap_bin
+    nmap_bin = find_nmap_bin()
+    if nmap_bin in ("nmap", "nmap.exe"):
+        import shutil
+        if not shutil.which(nmap_bin):
+            return None
     try:
-        cmd = ["nmap", "-p-", "--min-rate", "1500", "-T4", "--open", "-n", ip]
+        cmd = [nmap_bin, "-p-", "--min-rate", "1500", "-T4", "--open", "-n", ip]
         extra_kw = {}
         if sys.platform == "win32":
             extra_kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)

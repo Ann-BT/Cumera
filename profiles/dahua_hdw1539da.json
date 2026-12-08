@@ -10,7 +10,7 @@
     "base_dir": "/home/merlin/PSI/Firmware/Dahua"
   },
   "target_camera": {
-    "ip": "192.168.99.150",
+    "ip": "192.168.1.108",
     "model": "Dahua",
     "firmware": "V2.800.0000000.0.R",
     "username": "admin",
@@ -42,7 +42,7 @@
     "rtsp_cleartext": 554,
     "rtsps": 443,
     "rtsps_tls": 443,
-    "rtsp_path": "/stream1",
+    "rtsp_path": "/cam/realmonitor?channel=1&subtype=0",
     "ssh": 22,
     "snmp": 161,
     "snmp_udp": 161,

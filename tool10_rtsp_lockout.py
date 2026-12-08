@@ -275,7 +275,7 @@ def _send_rtsp_raw(
     timeout: float = 3.0
 ) -> Tuple[bool, str, str]:
     """Gửi request DESCRIBE RTSP/RTSPS qua kết nối TCP raw socket thuần."""
-    rtsp_uri = f"rtsp://{DUT_IP}:{port}{RTSP_PATH}"
+    rtsp_uri = f"{'rtsps' if use_tls else 'rtsp'}://{DUT_IP}:{port}{RTSP_PATH}"
     sock_raw = None
     try:
         sock_raw = socket.create_connection((DUT_IP, port), timeout=timeout)

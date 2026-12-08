@@ -17,8 +17,8 @@
     "new": "New/v5.2.1615.2412.514.0.1.0.7.encap"
   },
   "target_camera": {
-    "ip": "192.168.99.151",
-    "model": "IPC",
+    "ip": "192.168.99.83",
+    "model": "ORZ cam real",
     "firmware": "v5.2.1615.2412.514.0.1.0.6",
     "username": "admin",
     "password": "Psitest135#",
@@ -50,7 +50,7 @@
     "rtsp_cleartext": 554,
     "rtsps": 322,
     "rtsps_tls": 322,
-    "rtsp_path": "/axis-media/media.amp",
+    "rtsp_path": "/MediaInput/h264",
     "ssh": 22,
     "snmp": 161,
     "snmp_udp": 161,

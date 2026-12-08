@@ -559,7 +559,7 @@ def run_rtsp_stateful_fuzzer(
 
     console.print("\n[bold cyan]=== GIAI ĐOẠN 1: MÔ PHỎNG CHUỖI KHỞI TẠO KẾT NỐI HỢP LỆ (HANDSHAKE) ===[/bold cyan]")
     ctx = create_tls_context()
-    uri = f"rtsp://{DUT_IP}:{port}{RTSP_PATH}"
+    uri = f"{'rtsps' if use_tls else 'rtsp'}://{DUT_IP}:{port}{RTSP_PATH}"
     cseq = 1
     session_id = "12345678"
 

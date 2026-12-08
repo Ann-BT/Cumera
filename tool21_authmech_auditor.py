@@ -71,6 +71,7 @@ _vendor = str(config.get("vendor") or _target_info.get("vendor") or getattr(adap
 _model = str(_target_info.get("model") or getattr(adapter, "model", "")).lower()
 IS_ORYZA = ("oryza" in _pid or "tiandy" in _pid or "orz" in _pid or "oryza" in _vendor or "tiandy" in _vendor or "orz" in _model)
 IS_DAHUA = ("dahua" in _pid or "dahua" in _vendor or "dahua" in _model or "hdw" in _model)
+IS_COMELIT = ("comelit" in _pid or "comelit" in _vendor or "comelit" in _model)
 
 DUT_IP = _target_info["ip"]
 DUT_MODEL = _target_info["model"]
@@ -1352,6 +1353,97 @@ def audit_authmech_proprietary_tcp(port: Optional[int] = None, wait_sec: float =
     return res
 
 
+def audit_authmech_comelit_proprietary_9008(port: Optional[int] = None, wait_sec: float = 3.0, record_pcap: bool = True) -> Dict[str, Any]:
+    """
+    Đo kiểm AuthMech-4 theo IXIT 1 của Comelit: giao thức độc quyền cổng 9008 dùng cho
+    NVR/NVMS quản lý thiết bị và truyền audio/video (SHA-256, khóa 5 lần sai liên tiếp).
+    Giao thức này KHÔNG công khai (không phải ONVIF/RTSP/HTTP chuẩn) và chưa có adapter/NVMS
+    thật để hoàn tất bắt tay xác thực đầy đủ — hàm này chỉ bắt & giải mã khung handshake đầu
+    tiên (magic "head" + nonce ngẫu nhiên phía server) làm bằng chứng kỹ thuật, không tự kết
+    luận PASS/FAIL cho toàn bộ cơ chế.
+    """
+    tcp_port = port or int(SERVICE_PORTS.get("proprietary_tcp") or 9008)
+    from pkt_log import pkt_log
+    pkt_log(HOST_IP, f"{DUT_IP}:{tcp_port}", "PROPRIETARY-9008", "PROBE", id="AuthMech-Comelit-9008", pcap=record_pcap)
+    res = {
+        "id": "AuthMech-Comelit-9008",
+        "ixit_id": "AuthMech-4",
+        "name": "Comelit Proprietary NVMS Protocol (TCP 9008)",
+        "port": tcp_port,
+        "proto": "Proprietary TCP (độc quyền, không công khai)",
+        "auth_factor": "Username (admin) and Password (SHA-256, theo khai báo IXIT 1)",
+        "pcap": "authmech-comelit-9008.pcap",
+        "aliases": ["authmech-4_comelit_9008.pcap", "AuthMech-Comelit-9008.pcap"]
+    }
+
+    if record_pcap:
+        pcap_proc, pcap_path = start_pcap_capture(
+            DUT_IP,
+            f"ip host {DUT_IP} and tcp port {tcp_port}",
+            prefix="authmech_comelit_9008"
+        )
+    else:
+        pcap_proc, pcap_path = None, ""
+
+    handshake = b""
+    try:
+        with socket.create_connection((DUT_IP, tcp_port), timeout=3.0) as s:
+            s.settimeout(wait_sec)
+            try:
+                handshake = s.recv(256)
+            except (socket.timeout, ConnectionResetError, OSError):
+                handshake = b""
+    except (ConnectionRefusedError, socket.timeout, OSError) as e:
+        res["status"] = "WARN"
+        res["auth_method"] = "KHÔNG XÁC ĐỊNH"
+        res["note"] = f"Không kết nối được cổng {tcp_port}: {e}"
+        handshake = b""
+    else:
+        if handshake.startswith(b"head"):
+            import struct
+            try:
+                cmd = struct.unpack_from("<I", handshake, 4)[0]
+                body_len = struct.unpack_from("<I", handshake, 8)[0]
+                nonce_a = handshake[28:32].hex()
+                nonce_b = handshake[44:48].hex() if len(handshake) >= 48 else ""
+                res["status"] = "WARN"
+                res["auth_method"] = "Challenge-Response (nonce nhị phân độc quyền, chưa xác định công thức băm)"
+                res["cryptographic_details"] = (
+                    f"Bắt được handshake magic \"head\", cmd={cmd}, body_len={body_len}, "
+                    f"nonce_1=0x{nonce_a}, nonce_2=0x{nonce_b}. Server tự gửi challenge ngay khi "
+                    f"kết nối (trước khi client gửi gì), khớp hướng SHA-256 challenge-response theo "
+                    f"IXIT 1. Không có spec công khai nên KHÔNG tự dựng được request xác thực hợp lệ "
+                    f"để kiểm chứng đầy đủ (bao gồm cơ chế khóa 5 lần sai) — cần phần mềm NVMS/NVR "
+                    f"chính hãng để bắt phiên đăng nhập thật rồi đối chiếu."
+                )
+                res["note"] = "Chỉ xác nhận được sự tồn tại của challenge-response, KHÔNG xác nhận được toàn bộ cơ chế AuthMech-4."
+            except Exception as e:
+                res["status"] = "WARN"
+                res["auth_method"] = "KHÔNG XÁC ĐỊNH"
+                res["note"] = f"Bắt được {len(handshake)} bytes nhưng giải mã cấu trúc lỗi: {e}"
+        elif handshake:
+            res["status"] = "WARN"
+            res["auth_method"] = "KHÔNG XÁC ĐỊNH"
+            res["note"] = f"Cổng {tcp_port} phản hồi {len(handshake)} bytes nhưng không khớp magic \"head\" đã biết: {handshake[:32].hex()}"
+        else:
+            res["status"] = "WARN"
+            res["auth_method"] = "KHÔNG XÁC ĐỊNH"
+            res["note"] = f"Cổng {tcp_port} mở nhưng không phản hồi gì trong {wait_sec}s."
+
+    if pcap_proc:
+        stop_pcap_capture(pcap_proc, wait_sec=1.5)
+
+    if record_pcap and pcap_path:
+        evidence_pcap = copy_and_alias_pcap(pcap_path, res["pcap"], res["aliases"])
+        res["pcap_file"] = evidence_pcap
+        res["packet_count"] = get_pcap_packet_count(evidence_pcap)
+    else:
+        res["pcap_file"] = ""
+        res["packet_count"] = 0
+
+    return res
+
+
 def audit_authmech_app_client(wait_sec: float = 3.0, record_pcap: bool = True) -> Dict[str, Any]:
     """
     Đo kiểm AuthMech-App Client: Ứng dụng di động (Mobile App DMSS).
@@ -1445,8 +1537,8 @@ def generate_authmech_markdown_report(results: List[Dict[str, Any]], output_path
         f.write(f"- **Thời điểm kiểm định**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n")
 
         f.write("## 1. BẢNG TỔNG HỢP CÁC CƠ CHẾ XÁC THỰC (IXIT 1 - AUTHMECH)\n\n")
-        f.write("| ID Cơ chế | Tên dịch vụ | Cổng | Phương thức xác thực | Ciphersuite & Thuật toán | Gói tin PCAP |\n")
-        f.write("|:---|:---|:---:|:---|:---|:---:|\n")
+        f.write("| ID Cơ chế | Tên dịch vụ | Cổng | Phương thức xác thực | Ciphersuite & Thuật toán | Kết quả xác thực | Gói tin PCAP |\n")
+        f.write("|:---|:---|:---:|:---|:---|:---:|:---:|\n")
 
         for r in results:
             aid = r.get("id", "")
@@ -1458,8 +1550,12 @@ def generate_authmech_markdown_report(results: List[Dict[str, Any]], output_path
             default_c = c_list[0] if (isinstance(c_list, list) and len(c_list) > 0) else "N/A"
             cipher = r.get("cipher_suite") or default_c
             pkts = r.get("packet_count", 0)
+            status = r.get("status", "KHÔNG XÁC ĐỊNH")
+            status_label = {"PASS": "✅ PASS", "FAIL": "❌ FAIL", "WARN": "⚠️ WARN"}.get(status, f"❓ {status}")
+            if status == "FAIL" and r.get("note"):
+                status_label += f"<br><sub>{r['note']}</sub>"
 
-            f.write(f"| **{aid}**<br>({ixit_id}) | {name} | `{port}` | {method} | `{cipher}` | `{pkts} pkts` |\n")
+            f.write(f"| **{aid}**<br>({ixit_id}) | {name} | `{port}` | {method} | `{cipher}` | {status_label} | `{pkts} pkts` |\n")
 
         f.write("\n---\n\n## 2. HƯỚNG DẪN CHỤP ẢNH BẰNG CHỨNG TRONG WIRESHARK CHO TỪNG AUTHMECH\n\n")
         f.write("> [!IMPORTANT]\n")
@@ -1474,6 +1570,11 @@ def generate_authmech_markdown_report(results: List[Dict[str, Any]], output_path
             proof = r.get("wireshark_proof", {})
 
             f.write(f"### {aid}: {name}\n\n")
+            if r.get("status") and r.get("status") != "PASS":
+                f.write(f"> [!WARNING] Trạng thái: **{r['status']}** — xác thực chưa thành công, kết quả bên dưới chỉ là ciphersuite/challenge bắt được, KHÔNG phải bằng chứng đăng nhập thành công.\n")
+                if r.get("note"):
+                    f.write(f"> Lý do: {r['note']}\n")
+                f.write("\n")
             f.write(f"- **Tệp tin PCAP đối soát**: `[pcap](file://{pcap_path_val})` ({r.get('packet_count', 0)} gói tin)\n")
             if "tls_version" in r:
                 f.write(f"- **Phiên bản TLS**: `{r['tls_version']}`\n")
@@ -1513,6 +1614,20 @@ def generate_authmech_markdown_report(results: List[Dict[str, Any]], output_path
             f.write(f"> - **Web HTTPS & ONVIF ({HTTPS_PORT})**: `nmap -Pn -p {HTTPS_PORT} --script ssl-enum-ciphers {DUT_IP}`\n")
             f.write(f"> - **RTSP Media Stream ({RTSPS_PORT or 443})**: `nmap -Pn -p {RTSPS_PORT or 443} --script ssl-enum-ciphers {DUT_IP}`\n")
             f.write(f"> - **CMS Management ({CMS_PORT})**: `nmap -Pn -p {CMS_PORT} --script ssl-enum-ciphers {DUT_IP}`\n")
+            f.write(f"> - **Báo cáo chi tiết danh mục**: [authmech_ciphers_nmap_enum.md](file://{os.path.join(CAPTURES_DIR, 'authmech_ciphers_nmap_enum.md')})\n\n")
+        elif IS_COMELIT:
+            f.write("\n---\n\n## 3. ĐỐI SOÁT & GIẢI TRÌNH KỸ THUẬT THEO BẢNG KÊ IXIT 1 (COMELIT GROUP)\n\n")
+            f.write("> [!NOTE] Đối soát & Bằng chứng kỹ thuật theo Khai báo IXIT 1 của Comelit:\n")
+            f.write("> - **Khai báo trong IXIT 1**: `AuthMech-3 (RTSP-Authmech)` khai báo cơ chế `Digest-SHA256, Basic`; cổng RTSPS 322 mã hóa TLS.\n")
+            f.write("> - **Ghi chú quan trọng**: Giao diện Web quản trị (`/`) của thiết bị KHÔNG dùng HTTP Basic/Digest Auth chuẩn RFC 7235 — luôn trả `200 OK` bất kể có header `Authorization` hay không. Đăng nhập thật qua 2 endpoint độc quyền `GET /ReqLogin_I` (trả XML sessionId/nonce) rồi `POST /DoLogin_I`. Adapter hiện tại của toolkit (`adapters/generic_adapter.py`) chưa hỗ trợ giao thức riêng này, nên các mục `AuthMech-Web`, `AuthMech-SSH`, `AuthMech-ONVIF` cho thiết bị này cần được đối soát thủ công thay vì tự động, và KHÔNG được suy diễn theo cơ chế của hãng khác (Axis/Dahua/Oryza).\n")
+            f.write("> - **Kết luận chuyên gia**: Chỉ ghi nhận các AuthMech đã đo kiểm thành công bằng bằng chứng PCAP thực tế bên dưới. Mục nào không có dòng tương ứng ở Bảng 1 nghĩa là đo kiểm tự động chưa hỗ trợ/thất bại cho giao thức riêng của hãng — xem log console hoặc trường `note`/`error` của từng kết quả — không mặc định là PASS hay đã kiểm chứng.\n\n")
+            f.write("\n---\n\n## 4. BẰNG CHỨNG TOÀN BỘ DANH MỤC CIPHERSUITE THEO IXIT 1 (NMAP ENUM)\n\n")
+            f.write("> [!TIP] Bằng chứng danh mục Ciphersuite đầy đủ:\n")
+            f.write("> Do gói tin Server Hello trên Wireshark chỉ đàm phán 1 Cipher Suite cho mỗi phiên kết nối,\n")
+            f.write("> kiểm định viên sử dụng kết quả quét Nmap để chụp ảnh đối soát toàn bộ danh mục Ciphersuite & KEX:\n")
+            f.write(f"> - **Web HTTPS & ONVIF ({HTTPS_PORT})**: `nmap -Pn -p {HTTPS_PORT} --script ssl-enum-ciphers {DUT_IP}`\n")
+            f.write(f"> - **SSH Remote CLI ({SSH_PORT})**: `nmap -Pn -p {SSH_PORT} --script ssh2-enum-algos {DUT_IP}`\n")
+            f.write(f"> - **RTSPS Video Stream ({RTSPS_PORT})**: `nmap -Pn -p {RTSPS_PORT} --script ssl-enum-ciphers {DUT_IP}`\n")
             f.write(f"> - **Báo cáo chi tiết danh mục**: [authmech_ciphers_nmap_enum.md](file://{os.path.join(CAPTURES_DIR, 'authmech_ciphers_nmap_enum.md')})\n\n")
         else:
             f.write("\n---\n\n## 3. ĐỐI SOÁT & GIẢI TRÌNH KỸ THUẬT: BASIC vs DIGEST SHA-256 TRÊN AXIS OS\n\n")
@@ -1681,7 +1796,7 @@ def resolve_authmech_key(raw_id: str) -> Optional[str]:
     elif k in ["onvif_http", "onvif_80"]:
         return "onvif_http"
     elif k == "4":
-        return "cms" if IS_ORYZA else ("proprietary_tls" if IS_DAHUA else "onvif_https")
+        return "cms" if IS_ORYZA else ("proprietary_tls" if IS_DAHUA else ("proprietary" if IS_COMELIT else "onvif_https"))
     elif k in ["cms", "20001", "5"]:
         return "cms"
     elif k in ["proprietary_tls", "dahua_tls"]:
@@ -1711,7 +1826,11 @@ def run_authmech_audit(target_keys: Optional[List[str]] = None, wait_sec: float 
         "onvif_http": lambda wait_sec=3.0, record_pcap=True: audit_authmech_4_onvif(wait_sec=wait_sec, record_pcap=record_pcap, auth_type=auth_type, port_override=ONVIF_HTTP_PORT, scheme_override="http", id_override="AuthMech-ONVIF-HTTP", name_override="ONVIF Device Service (HTTP)", pcap_override="authmech-onvif_http.pcap"),
         "cms": lambda wait_sec=3.0, record_pcap=True: audit_authmech_cms(port=CMS_PORT, wait_sec=wait_sec, record_pcap=record_pcap),
         "proprietary_tls": lambda wait_sec=3.0, record_pcap=True: audit_authmech_cms(port=PROPRIETARY_TLS_PORT, wait_sec=wait_sec, record_pcap=record_pcap, use_smartpss=("--smartpss" in sys.argv)),
-        "proprietary": lambda wait_sec=3.0, record_pcap=True: audit_authmech_proprietary_tcp(port=DAHUA_TCP_PORT, wait_sec=wait_sec, record_pcap=record_pcap, use_smartpss=("--smartpss" in sys.argv)),
+        "proprietary": (
+            (lambda wait_sec=3.0, record_pcap=True: audit_authmech_comelit_proprietary_9008(wait_sec=wait_sec, record_pcap=record_pcap))
+            if IS_COMELIT else
+            (lambda wait_sec=3.0, record_pcap=True: audit_authmech_proprietary_tcp(port=DAHUA_TCP_PORT, wait_sec=wait_sec, record_pcap=record_pcap, use_smartpss=("--smartpss" in sys.argv)))
+        ),
         "app": lambda wait_sec=3.0, record_pcap=True: audit_authmech_app_client(wait_sec=wait_sec, record_pcap=record_pcap),
     }
 
@@ -1720,6 +1839,8 @@ def run_authmech_audit(target_keys: Optional[List[str]] = None, wait_sec: float 
             keys_to_run = ["web", "web_http", "ssh", "rtsp_554", "rtsps", "proprietary_tls", "proprietary", "onvif_https", "onvif_http", "app"]
         elif IS_ORYZA:
             keys_to_run = ["web", "web_http", "rtsp_554", "rtsps", "onvif_https", "onvif_http", "cms"]
+        elif IS_COMELIT:
+            keys_to_run = ["web", "web_http", "ssh", "rtsp_554", "rtsps", "onvif_https", "onvif_http", "proprietary"]
         else:
             keys_to_run = ["web", "web_http", "ssh", "rtsp_554", "rtsps", "onvif_https", "onvif_http"]
     else:
@@ -1740,6 +1861,15 @@ def run_authmech_audit(target_keys: Optional[List[str]] = None, wait_sec: float 
                 results.append(res)
             except Exception as e:
                 console.print(f"[bold red][!] Lỗi khi đo kiểm AuthMech-{k}: {e}[/bold red]")
+                results.append({
+                    "id": f"AuthMech-{k}",
+                    "ixit_id": f"{k}-Authmech",
+                    "name": f"{k} (đo kiểm tự động thất bại)",
+                    "port": "N/A",
+                    "auth_method": "KHÔNG XÁC ĐỊNH",
+                    "packet_count": 0,
+                    "note": f"Lỗi đo kiểm: {e}",
+                })
 
     return results
 

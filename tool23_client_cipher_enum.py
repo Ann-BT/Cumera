@@ -61,8 +61,9 @@ def parse_client_hello_tshark(
     iface: str = DEFAULT_IFACE,
     wait_sec: int = 15,
 ) -> List[Dict[str, Any]]:
+    from pcap_recorder import find_wireshark_tool_bin
     display_filter = f"tls.handshake.type == 1 and ip.src == {dut_ip}"
-    cmd = ["tshark"]
+    cmd = [find_wireshark_tool_bin("tshark")]
     if pcap_path:
         cmd.extend(["-r", pcap_path])
     else:
