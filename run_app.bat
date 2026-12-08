@@ -33,15 +33,12 @@ if not defined PYTHON_BIN (
     exit /b 1
 )
 
-set "PYTHONW_BIN="
-set "TEMP_PYW=%PYTHON_BIN:python.exe=pythonw.exe%"
-if exist "%TEMP_PYW%" set "PYTHONW_BIN=%TEMP_PYW%"
-
 echo ==========================================================
 echo   CUMERA - KHOI CHAY UNG DUNG
 echo ==========================================================
 
 set "APP_URL=http://127.0.0.1:8765"
+set "SERVER_LOG=%CD%\cumera_server.log"
 
 :: 1. Kiem tra neu Backend Server da chay san tren cong 8765
 "%PYTHON_BIN%" -c "import urllib.request; urllib.request.urlopen('%APP_URL%/', timeout=1)" >nul 2>nul
@@ -50,20 +47,29 @@ if not errorlevel 1 (
     goto :OPEN_APP
 )
 
-:: 2. Khoi chay Backend Web Server chay ngam (khong tao them cua so console)
+:: 2. Khoi chay Backend Web Server chay ngam (an cua so console), ghi toan bo
+::    stdout/stderr vao cumera_server.log de con xem loi that neu khoi dong that bai
+::    (truoc day dung pythonw.exe khong redirect gi ca -> loi bi mat trang, server
+::    "cham khoi dong mai khong len" ma khong ro nguyen nhan).
+if exist "%SERVER_LOG%" del /f /q "%SERVER_LOG%" >nul 2>nul
 echo [*] Dang khoi dong Backend Web Server tren cong 8765...
-if defined PYTHONW_BIN (
-    start "" /D "%CD%" "%PYTHONW_BIN%" toolkit_web_server.py
-) else (
-    powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "Start-Process -FilePath '%PYTHON_BIN%' -ArgumentList 'toolkit_web_server.py' -WorkingDirectory '%CD%' -WindowStyle Hidden"
-)
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+    "Start-Process -FilePath '%PYTHON_BIN%' -ArgumentList 'toolkit_web_server.py' -WorkingDirectory '%CD%' -WindowStyle Hidden -RedirectStandardOutput '%SERVER_LOG%' -RedirectStandardError '%SERVER_LOG%.err'"
 
-:: 3. Cho toi khi Server phan hoi HTTP 200 (toi da ~15 giay)
+:: 3. Cho toi khi Server phan hoi HTTP 200 (toi da ~30 giay, du thoi gian cho
+::    lan khoi dong dau tien bi Windows Defender/antivirus quet cham)
 echo [*] Dang cho Backend Server san sang...
-"%PYTHON_BIN%" -c "import time,sys,urllib.request; exec('for i in range(38):\n try: urllib.request.urlopen(sys.argv[1],timeout=1); sys.exit(0)\n except Exception: time.sleep(0.4)\nsys.exit(1)')" "%APP_URL%/" >nul 2>nul
+"%PYTHON_BIN%" -c "import time,sys,urllib.request; exec('for i in range(75):\n try: urllib.request.urlopen(sys.argv[1],timeout=1); sys.exit(0)\n except Exception: time.sleep(0.4)\nsys.exit(1)')" "%APP_URL%/" >nul 2>nul
 if errorlevel 1 (
+    echo.
     echo [ERROR] Backend Server khong the khoi dong tren cong 8765!
-    echo         Vui long chay thu cong "%PYTHON_BIN%" toolkit_web_server.py de xem chi tiet loi.
+    echo         Noi dung loi ghi tai: %SERVER_LOG%.err
+    echo ----------------------------------------------------------
+    if exist "%SERVER_LOG%.err" type "%SERVER_LOG%.err"
+    if exist "%SERVER_LOG%" type "%SERVER_LOG%"
+    echo ----------------------------------------------------------
+    echo         Neu khong thay dong nao o tren, hay thu chay thu cong:
+    echo         "%PYTHON_BIN%" toolkit_web_server.py
     pause
     popd
     exit /b 1
