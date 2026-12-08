@@ -261,7 +261,7 @@ def run_rtsp_connection_session(
     stream_clean = stream_name.lstrip("/")
     use_tls = (port in [RTSPS_PORT, 322, 9554] or port != 554)
     scheme = "rtsps" if use_tls else "rtsp"
-    uri = f"rtsp://{dut_ip}:{port}/{stream_clean}"
+    uri = f"{scheme}://{dut_ip}:{port}/{stream_clean}"
     net_iface = detect_outbound_interface(dut_ip)
 
     result = {

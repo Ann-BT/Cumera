@@ -19,7 +19,7 @@
   },
   "target_camera": {
     "ip": "192.168.1.150",
-    "model": "IK04N1ZA",
+    "model": "Comelit",
     "firmware": "532.60529",
     "username": "admin",
     "password": "Psitest135#",
@@ -56,7 +56,7 @@
     "rtsp_cleartext": 554,
     "rtsps": 322,
     "rtsps_tls": 322,
-    "rtsp_path": "/stream1",
+    "rtsp_path": "/profile2",
     "ssh": 22,
     "snmp": 161,
     "snmp_udp": 161,

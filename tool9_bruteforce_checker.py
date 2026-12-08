@@ -46,6 +46,7 @@ def get_active_rtsp():
     return RTSPS_PORT, is_tls_port(DUT_IP, RTSPS_PORT)
 
 ACTIVE_PORT, USE_TLS = get_active_rtsp()
+RTSP_SCHEME = "rtsps" if USE_TLS else "rtsp"
 
 ctx = ssl.create_default_context()
 ctx.check_hostname = False
@@ -80,7 +81,7 @@ def _build_digest_header(www_auth: str, username: str, password: str, method: st
 
 
 def _send_rtsp_describe(sock_obj, seq: int, auth_header: str) -> str:
-    uri = f"rtsp://{DUT_IP}:{ACTIVE_PORT}{RTSP_PATH}"
+    uri = f"{RTSP_SCHEME}://{DUT_IP}:{ACTIVE_PORT}{RTSP_PATH}"
     req = (
         f"DESCRIBE {uri} RTSP/1.0\r\n"
         f"CSeq: {seq}\r\n"
@@ -93,7 +94,7 @@ def _send_rtsp_describe(sock_obj, seq: int, auth_header: str) -> str:
 
 def test_attempt(seq, username, password):
     cred = base64.b64encode(f"{username}:{password}".encode()).decode()
-    uri = f"rtsp://{DUT_IP}:{ACTIVE_PORT}{RTSP_PATH}"
+    uri = f"{RTSP_SCHEME}://{DUT_IP}:{ACTIVE_PORT}{RTSP_PATH}"
     t_start = time.time()
     try:
         raw_sock = socket.create_connection((DUT_IP, ACTIVE_PORT), timeout=3.0)

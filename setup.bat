@@ -117,6 +117,23 @@ if not errorlevel 1 (
 )
 
 echo.
+echo [*] Dang kiem tra cac cong cu ngoai can thiet (Wireshark, Nmap)...
+set "MISSING_TOOLS="
+where tshark >nul 2>nul
+if errorlevel 1 if not exist "%ProgramFiles%\Wireshark\tshark.exe" if not exist "%ProgramFiles(x86)%\Wireshark\tshark.exe" set "MISSING_TOOLS=1"
+where nmap >nul 2>nul
+if errorlevel 1 if not exist "%ProgramFiles%\Nmap\nmap.exe" if not exist "%ProgramFiles(x86)%\Nmap\nmap.exe" set "MISSING_TOOLS=1"
+if defined MISSING_TOOLS (
+    echo [!] CANH BAO: Khong tim thay Wireshark va/hoac Nmap tren he thong.
+    echo     App van chay duoc nhung cac chuc nang bat PCAP ^(bang chung^) va
+    echo     quet cong/cipher se KHONG hoat dong neu thieu.
+    echo     Tai Wireshark ^(kem Npcap^): https://www.wireshark.org/download.html
+    echo     Tai Nmap:                   https://nmap.org/download.html
+) else (
+    echo [OK] Da phat hien Wireshark/tshark va Nmap.
+)
+
+echo.
 echo ==========================================================
 echo [OK] CAI DAT CUMERA HOAN TAT THANH CONG!
 echo.

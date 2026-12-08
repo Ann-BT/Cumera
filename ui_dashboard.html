@@ -816,8 +816,14 @@
 
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
-                  <label class="block text-xs text-[#848c9e] mb-1">Đường dẫn RTSP:</label>
-                  <input type="text" id="cfg_rtsp_path" list="rtsp_path_presets" value="/stream1" class="w-full bg-[#10131a] border border-[#272c3a] rounded px-2.5 py-1.5 text-xs text-white font-mono focus:border-blue-500 focus:outline-none">
+                  <label class="flex items-center justify-between text-xs text-[#848c9e] mb-1">
+                    <span>Đường dẫn RTSP:</span>
+                    <span id="rtsp_profile_match_badge" class="text-[10px] font-mono text-amber-400 hidden">Tùy chỉnh</span>
+                  </label>
+                  <select id="cfg_rtsp_profile" onchange="applyRtspProfileChoice(this.value)" class="w-full bg-[#10131a] border border-[#272c3a] rounded px-2 py-1.5 text-xs text-[#38bdf8] font-mono focus:border-blue-500 focus:outline-none mb-1.5">
+                    <!-- populated by populateRtspProfileSelect() -->
+                  </select>
+                  <input type="text" id="cfg_rtsp_path" list="rtsp_path_presets" value="/stream1" oninput="syncRtspProfileSelectFromPath()" class="w-full bg-[#10131a] border border-[#272c3a] rounded px-2.5 py-1.5 text-xs text-white font-mono focus:border-blue-500 focus:outline-none">
                   <datalist id="rtsp_path_presets">
                     <option value="/axis-media/media.amp">Axis VAPIX</option>
                     <option value="/Streaming/Channels/101">Hikvision</option>
@@ -5587,6 +5593,89 @@
       _setText('iv_wireshark_post_filter', `http.request.method == "POST" && tcp.port == ${cp}`);
     }
 
+    // Common RTSP stream paths grouped by vendor, so picking a profile is a
+    // dropdown choice instead of guessing/typing a raw path per camera brand.
+    const RTSP_PROFILE_OPTIONS = [
+      { group: 'Axis',             label: 'Main stream (VAPIX)',        value: '/axis-media/media.amp' },
+      { group: 'Axis',             label: 'Sub stream (640x360)',       value: '/axis-media/media.amp?resolution=640x360' },
+      { group: 'Hikvision',        label: 'Main stream (Channel 101)',  value: '/Streaming/Channels/101' },
+      { group: 'Hikvision',        label: 'Sub stream (Channel 102)',   value: '/Streaming/Channels/102' },
+      { group: 'Hikvision',        label: 'Third stream (Channel 103)', value: '/Streaming/Channels/103' },
+      { group: 'Dahua',            label: 'Main stream (subtype 0)',    value: '/cam/realmonitor?channel=1&subtype=0' },
+      { group: 'Dahua',            label: 'Sub stream (subtype 1)',     value: '/cam/realmonitor?channel=1&subtype=1' },
+      { group: 'TP-Link VIGI',     label: 'Main stream',                value: '/stream1' },
+      { group: 'TP-Link VIGI',     label: 'Sub stream',                 value: '/stream2' },
+      { group: 'Uniview (UNV)',    label: 'Main stream',                value: '/media/video1' },
+      { group: 'Uniview (UNV)',    label: 'Sub stream',                 value: '/media/video2' },
+      { group: 'Oryza / Tiandy',   label: 'Main stream',                value: '/stream1' },
+      { group: 'Oryza / Tiandy',   label: 'Sub stream',                 value: '/stream2' },
+      { group: 'Hanwha / Wisenet', label: 'Main stream',                value: '/MediaInput/h264' },
+      { group: 'ONVIF chung (Comelit/ODM...)', label: 'Profile 1 (thường là Sub)', value: '/profile1' },
+      { group: 'ONVIF chung (Comelit/ODM...)', label: 'Profile 2 (thường là Main)', value: '/profile2' },
+      { group: 'ONVIF chung (Comelit/ODM...)', label: 'Profile 3',                 value: '/profile3' },
+      { group: 'Generic',          label: 'H.264 live (ch00_0)',        value: '/live/ch00_0' },
+    ];
+
+    function populateRtspProfileSelect() {
+      const sel = document.getElementById('cfg_rtsp_profile');
+      if (!sel || sel.options.length) return; // already populated
+      const groups = {};
+      RTSP_PROFILE_OPTIONS.forEach(opt => {
+        (groups[opt.group] = groups[opt.group] || []).push(opt);
+      });
+      let html = '<option value="__custom__">Tùy chỉnh (nhập tay bên dưới)</option>';
+      Object.entries(groups).forEach(([group, opts]) => {
+        html += `<optgroup label="${group}">`;
+        opts.forEach(o => {
+          html += `<option value="${o.value}">${o.label} — ${o.value}</option>`;
+        });
+        html += '</optgroup>';
+      });
+      sel.innerHTML = html;
+      syncRtspProfileSelectFromPath();
+    }
+
+    function applyRtspProfileChoice(value) {
+      if (!value || value === '__custom__') return;
+      const input = document.getElementById('cfg_rtsp_path');
+      if (input) input.value = value;
+      syncRtspProfileSelectFromPath();
+    }
+
+    function syncRtspProfileSelectFromPath() {
+      const sel = document.getElementById('cfg_rtsp_profile');
+      const input = document.getElementById('cfg_rtsp_path');
+      const badge = document.getElementById('rtsp_profile_match_badge');
+      if (!sel || !input) return;
+      const current = input.value.trim();
+      const match = Array.from(sel.options).find(o => o.value === current);
+      if (match) {
+        sel.value = current;
+        if (badge) badge.classList.add('hidden');
+      } else {
+        sel.value = '__custom__';
+        if (badge) badge.classList.remove('hidden');
+      }
+    }
+
+    // Map the vendor string the backend auto-detector returns (probe_ports)
+    // to the "Hồ sơ hãng" dropdown key, so a successful auto-detect actually
+    // reflects itself in the UI instead of leaving the dropdown on placeholder.
+    const DETECTED_VENDOR_TO_PRESET_KEY = {
+      'axis': 'axis',
+      'hikvision': 'hikvision',
+      'dahua': 'dahua',
+      'tp-link vigi': 'vigi',
+      'uniview': 'uniview',
+    };
+
+    function reflectDetectedVendor(detectedVendor) {
+      const sel = document.getElementById('cfg_vendor_preset');
+      if (!sel || !detectedVendor) return;
+      const key = DETECTED_VENDOR_TO_PRESET_KEY[String(detectedVendor).toLowerCase()];
+      if (key) sel.value = key;
+    }
+
     function applyVendorPreset(vendor) {
       if (!vendor) return;
       const presets = {
@@ -5611,6 +5700,7 @@
       document.getElementById('cfg_port_proprietary').value = p.prop;
       document.getElementById('cfg_rtsp_path').value = p.rtsp_path;
       document.getElementById('cfg_onvif_path').value = p.onvif_path;
+      syncRtspProfileSelectFromPath();
       applyConfigToUi();
       showToast(`Đã nạp hồ sơ cổng hãng: ${vendor.toUpperCase()} (Bấm Lưu để áp dụng)`);
     }
@@ -5644,6 +5734,8 @@
         if (sug.proprietary_tcp) document.getElementById('cfg_port_proprietary').value = sug.proprietary_tcp;
         if (sug.rtsp_path) document.getElementById('cfg_rtsp_path').value = sug.rtsp_path;
         if (sug.onvif_path) document.getElementById('cfg_onvif_path').value = sug.onvif_path;
+        reflectDetectedVendor(data.detected_vendor);
+        syncRtspProfileSelectFromPath();
 
         const openTcp = (data.open_tcp_ports || []).join(', ') || 'không có';
         showToast(`Dò xong ${ip} (${data.detected_vendor || 'Generic'}): TCP [${openTcp}]`);
@@ -5804,6 +5896,7 @@
           });
           if (sp.rtsp_path) document.getElementById('cfg_rtsp_path').value = sp.rtsp_path;
           if (sp.onvif_path) document.getElementById('cfg_onvif_path').value = sp.onvif_path;
+          syncRtspProfileSelectFromPath();
 
           if (data.evidence_base_dir !== undefined) {
             const evInput = document.getElementById('cfg_evidence_base_dir');
@@ -6192,6 +6285,7 @@
       }
 
       updateLineCounter();
+      populateRtspProfileSelect();
       ['cfg_target_ip', 'cfg_target_model', ...Object.values(_PORT_INPUT_MAP)].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.addEventListener('input', () => applyConfigToUi());

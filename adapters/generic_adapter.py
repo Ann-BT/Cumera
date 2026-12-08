@@ -274,7 +274,27 @@ class GenericCameraAdapter(BaseCameraAdapter):
         ]
 
     def get_authmech_definitions(self) -> List[Dict[str, Any]]:
-        return super().get_authmech_definitions()
+        defs = super().get_authmech_definitions()
+        is_comelit = ("comelit" in str(self.profile_id).lower() or "comelit" in str(self.vendor).lower() or "comelit" in str(self.model).lower())
+        if is_comelit:
+            prop_port = int(self.service_ports.get("proprietary_tcp") or 9008)
+            for d in defs:
+                if d.get("id") == "AuthMech-CMS":
+                    d.update({
+                        "ixit_id": "AuthMech-4",
+                        "name": "Comelit Proprietary NVMS Protocol (TCP)",
+                        "port": prop_port,
+                        "protocol": "Proprietary TCP (độc quyền, không công khai, KHÔNG phải TLS)",
+                        "auth_factor": "Username (admin) and Password (SHA-256, theo IXIT 1)",
+                        "filter_cipher": f"tcp.port == {prop_port} and ip.src == {self.ip}",
+                        "filter_auth": f"tcp.port == {prop_port} and ip.src == {self.ip}",
+                        "sort_hint": "No.: SYN → Server tự gửi challenge \"head\" (cleartext) → (chưa có NVMS thật để xác thực tiếp)",
+                        "test_cmd": "python tool21_authmech_auditor.py --id proprietary",
+                        "enum_cmd": f"nc {self.ip} {prop_port} | xxd | head",
+                        "pcap_name": "authmech-comelit-9008.pcap",
+                        "ixit_declared": True,
+                    })
+        return defs
 
     def get_commech_definitions(self) -> List[Dict[str, Any]]:
         return super().get_commech_definitions()

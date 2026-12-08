@@ -75,7 +75,10 @@ def _handle(client: socket.socket, ip: str, port: int, path: str, user: str, pw:
                         continue
                 if b"RTP/AVP" in data or data.startswith(b"$"):
                     streaming[0] = True
-                client.sendall(data.replace(f"rtsp://{ip}:{port}".encode(), f"rtsp://127.0.0.1:{local_port}".encode()))
+                local_ref = f"rtsp://127.0.0.1:{local_port}".encode()
+                data = data.replace(f"rtsps://{ip}:{port}".encode(), local_ref)
+                data = data.replace(f"rtsp://{ip}:{port}".encode(), local_ref)
+                client.sendall(data)
         except Exception:
             pass
         finally:
@@ -91,7 +94,7 @@ def _handle(client: socket.socket, ip: str, port: int, path: str, user: str, pw:
             req = client.recv(65536)
             if not req:
                 break
-            req = req.replace(f"rtsp://127.0.0.1:{local_port}".encode(), f"rtsp://{ip}:{port}".encode())
+            req = req.replace(f"rtsp://127.0.0.1:{local_port}".encode(), f"rtsps://{ip}:{port}".encode())
             if auth_challenge[0] and b"Authorization:" not in req and req.startswith((b"OPTIONS", b"DESCRIBE", b"SETUP", b"PLAY", b"TEARDOWN")):
                 req = _sign_req(req, auth_challenge[0])
             last_req[0] = req

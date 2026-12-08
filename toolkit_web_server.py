@@ -1157,7 +1157,45 @@ async def open_wireshark(data: dict):
 
 @app.post("/api/open_cms")
 async def open_cms():
-    """Launch manufacturer CMS client via Wine."""
+    """Launch manufacturer CMS client — native .exe on Windows, via Wine on Linux."""
+    if sys.platform == "win32":
+        candidates = [
+            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "CMS" / "client" / "CMS.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "CMS" / "client" / "CMS.exe",
+        ]
+        cms_exe = next((p for p in candidates if p.exists()), None)
+        if not cms_exe:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy CMS.exe (đã thử: {', '.join(str(p) for p in candidates)})")
+
+        cmu_candidates = [
+            Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "CMS" / "server" / "CMU.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "CMS" / "server" / "CMU.exe",
+        ]
+        cmu_exe = next((p for p in cmu_candidates if p.exists()), None)
+
+        cmu_running = False
+        try:
+            chk = subprocess.run(["tasklist", "/FI", "IMAGENAME eq CMU.exe"], capture_output=True, text=True)
+            cmu_running = "CMU.exe" in chk.stdout
+        except Exception:
+            pass
+
+        if not cmu_running and cmu_exe:
+            subprocess.Popen([str(cmu_exe)], cwd=str(cmu_exe.parent),
+                              creationflags=subprocess.DETACHED_PROCESS)
+            time.sleep(1)
+
+        try:
+            subprocess.Popen([str(cms_exe)], cwd=str(cms_exe.parent),
+                              creationflags=subprocess.DETACHED_PROCESS)
+            return {
+                "status": "ok",
+                "message": "Đã khởi chạy CMS Client. Đăng nhập CMS: admin / admin (Server: 127.0.0.1:10086), sau đó nhấn F7 để thêm camera 192.168.99.84:20001."
+            }
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Không thể khởi chạy CMS.exe: {e}")
+
+    # Linux: chạy qua Wine
     cms_exe = Path("/home/merlin/.wine/drive_c/Program Files (x86)/CMS/client/CMS.exe")
     if not cms_exe.exists():
         raise HTTPException(status_code=404, detail="Không tìm thấy tệp CMS.exe trong Wine (/home/merlin/.wine/drive_c/Program Files (x86)/CMS/client/CMS.exe)")

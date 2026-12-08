@@ -46,7 +46,7 @@ def get_active_rtsp():
 
 ACTIVE_PORT, USE_TLS = get_active_rtsp()
 SCHEME = "rtsps" if USE_TLS else "rtsp"
-URI = f"rtsp://{DUT_IP}:{ACTIVE_PORT}{RTSP_PATH}"
+URI = f"{SCHEME}://{DUT_IP}:{ACTIVE_PORT}{RTSP_PATH}"
 
 ctx = ssl.create_default_context()
 ctx.check_hostname = False
