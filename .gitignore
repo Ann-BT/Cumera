@@ -58,4 +58,6 @@ Thumbs.db
 .vscode/
 .idea/
 *.log
+*.log.err
+cumera_server.log*
 *.pid
