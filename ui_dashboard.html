@@ -5286,6 +5286,7 @@
                   </div>
                   <div class="text-[10px] text-[#848c9e] font-mono mt-0.5">${escapeHtml(d.protocol)}</div>
                   ${d.auth_factor ? `<div class="text-[10px] text-slate-400 mt-0.5 font-sans">${escapeHtml(d.auth_factor)}</div>` : ''}
+                  ${d.direction ? `<span class="inline-block mt-1 px-1.5 py-0.5 rounded text-[10px] bg-[#161d2b] border border-white/10 text-slate-400 font-mono">${escapeHtml(d.direction)}</span>` : ''}
                 </td>
                 <td class="p-2.5 border-r border-white/10 font-mono text-cyan-400 font-semibold text-center">${escapeHtml(d.port)}/tcp</td>
                 <td class="p-2.5 border-r border-white/10">

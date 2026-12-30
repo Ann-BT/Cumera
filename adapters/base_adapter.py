@@ -143,6 +143,7 @@ class BaseCameraAdapter(ABC):
         return [
             {
                 "id": "AuthMech-Web",
+                "direction": "Server (LAN)",
                 "ixit_id": "Web-Authmech",
                 "name": "Web Admin Interface (HTTPS)",
                 "port": https_p,
@@ -158,6 +159,7 @@ class BaseCameraAdapter(ABC):
             },
             {
                 "id": "AuthMech-Web-HTTP",
+                "direction": "Server (LAN)",
                 "ixit_id": "Web-HTTP-Authmech",
                 "name": "Web Admin Interface (HTTP)",
                 "port": http_p,
@@ -173,6 +175,7 @@ class BaseCameraAdapter(ABC):
             },
             {
                 "id": "AuthMech-SSH",
+                "direction": "Server (LAN)",
                 "ixit_id": "SSH-Authmech",
                 "name": "SSH Remote CLI",
                 "port": ssh_p,
@@ -188,6 +191,7 @@ class BaseCameraAdapter(ABC):
             },
             {
                 "id": "AuthMech-RTSP",
+                "direction": "Server (LAN)",
                 "ixit_id": "RTSP-Authmech",
                 "name": "RTSP Streaming (RFC 2326)",
                 "port": rtsp_p,
@@ -203,6 +207,7 @@ class BaseCameraAdapter(ABC):
             },
             {
                 "id": "AuthMech-RTSPS",
+                "direction": "Server (LAN)",
                 "ixit_id": "RTSPS-Authmech",
                 "name": "RTSPS Media Stream",
                 "port": rtsps_p,
@@ -218,6 +223,7 @@ class BaseCameraAdapter(ABC):
             },
             {
                 "id": "AuthMech-ONVIF-HTTPS",
+                "direction": "Server (LAN)",
                 "ixit_id": "AuthMech-Onvif-HTTPS",
                 "name": "ONVIF Device Service (HTTPS)",
                 "port": onvif_https_p,
@@ -233,6 +239,7 @@ class BaseCameraAdapter(ABC):
             },
             {
                 "id": "AuthMech-ONVIF-HTTP",
+                "direction": "Server (LAN)",
                 "ixit_id": "AuthMech-Onvif-HTTP",
                 "name": "ONVIF Device Service (HTTP)",
                 "port": onvif_http_p,
@@ -248,6 +255,7 @@ class BaseCameraAdapter(ABC):
             },
             {
                 "id": "AuthMech-CMS",
+                "direction": "Server (LAN)",
                 "ixit_id": "AuthMech-CMS",
                 "name": "CMS Management Interface",
                 "port": cms_p,
@@ -265,6 +273,8 @@ class BaseCameraAdapter(ABC):
 
     def get_commech_definitions(self) -> List[Dict[str, Any]]:
         """Return unified list of 12 ComMech test definitions."""
+        http_p = int(self.service_ports.get("http") or self.http_port or 80)
+        onvif_http_p = int(self.service_ports.get("onvif_http") or self.http_port or 80)
         ssh_p = int(self.service_ports.get("ssh") or 22)
         onvif_p = int(self.service_ports.get("onvif_https") or self.https_port or 443)
         snmp_p = int(self.service_ports.get("snmp") or 161)
@@ -291,6 +301,18 @@ class BaseCameraAdapter(ABC):
                 "ixit_declared": True,
             },
             {
+                "id": "ComMech-Web-HTTP",
+                "name": "Web Interface (HTTP Cleartext)",
+                "port": f"{http_p}/tcp",
+                "direction": "Server (LAN)",
+                "protocol": "HTTP Cleartext (RFC 7235)",
+                "downgrade": "Cảnh báo khi HTTP rõ còn mở song song HTTPS",
+                "test_cmd": "python tool17_commech_auditor.py --id web_http",
+                "enum_cmd": "python tool17_commech_auditor.py --enum web_http",
+                "pcap_name": "commech-web_http.pcap",
+                "ixit_declared": False,
+            },
+            {
                 "id": "ComMech-SSH",
                 "name": "SSH Remote CLI",
                 "port": f"{ssh_p}/tcp",
@@ -313,6 +335,18 @@ class BaseCameraAdapter(ABC):
                 "enum_cmd": "python tool17_commech_auditor.py --enum onvif",
                 "pcap_name": "commech-onvif.pcap",
                 "ixit_declared": True,
+            },
+            {
+                "id": "ComMech-ONVIF-HTTP",
+                "name": "ONVIF Interface (HTTP Cleartext)",
+                "port": f"{onvif_http_p}/tcp",
+                "direction": "Server (LAN)",
+                "protocol": "HTTP SOAP (WS-Security, không TLS)",
+                "downgrade": "Cảnh báo khi ONVIF rõ còn mở song song HTTPS",
+                "test_cmd": "python tool17_commech_auditor.py --id onvif_http",
+                "enum_cmd": "python tool17_commech_auditor.py --enum onvif_http",
+                "pcap_name": "commech-onvif_http.pcap",
+                "ixit_declared": False,
             },
             {
                 "id": "ComMech-SNMP",

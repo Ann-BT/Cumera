@@ -49,7 +49,7 @@ from rich.panel import Panel
 
 # Nạp module ghi bắt gói tin PCAP và cấu hình chuẩn của toolkit
 sys.path.insert(0, BASE_DIR)
-from pcap_recorder import start_pcap_capture, stop_pcap_capture, display_wireshark_panel, SSLKEYLOG_PATH, find_wireshark_tool_bin, find_nmap_bin
+from pcap_recorder import start_pcap_capture, stop_pcap_capture, display_wireshark_panel, SSLKEYLOG_PATH, find_wireshark_tool_bin, find_nmap_bin, archive_if_exists
 from toolkit_config import (
     CONF_PATH as CONFIG_PATH,
     detect_host_network,
@@ -163,6 +163,7 @@ def copy_and_alias_pcap(src_pcap: str, base_name: str, aliases: Optional[List[st
     """Sao chép tệp PCAP vào thư mục bằng chứng (chỉ lưu đúng 1 tệp PCAP duy nhất cho mỗi bài đo)."""
     dst_primary = os.path.join(EVIDENCE_DIR, base_name)
     if os.path.exists(src_pcap):
+        archive_if_exists(dst_primary)
         shutil.copy2(src_pcap, dst_primary)
     # Tự động dọn dẹp các tệp alias cũ/thừa để bảo đảm mỗi bài đo chỉ có đúng 1 tệp PCAP.
     # QUAN TRỌNG: so sánh phải KHÔNG phân biệt hoa/thường (os.path.normcase) — trên

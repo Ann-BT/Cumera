@@ -136,6 +136,7 @@ class FptCameraAdapter(BaseCameraAdapter):
         return [
             {
                 "id": "AuthMech-FPT-ID",
+                "direction": "Client (Outbound tới FPT ID / fcam.vn)",
                 "ixit_id": "AuthMech-FPT-ID",
                 "name": "Xác thực Người dùng FPT ID (Mobile App)",
                 "port": 443,
@@ -151,6 +152,7 @@ class FptCameraAdapter(BaseCameraAdapter):
             },
             {
                 "id": "AuthMech-MQTTS-Backend",
+                "direction": "Client (Outbound tới *.fcam.vn)",
                 "ixit_id": "AuthMech-MQTTS-Backend",
                 "name": "Xác thực Thiết bị ↔ Cloud Backend (MQTTS)",
                 "port": 8883,
@@ -166,6 +168,7 @@ class FptCameraAdapter(BaseCameraAdapter):
             },
             {
                 "id": "AuthMech-Signaling-P2P",
+                "direction": "P2P Direct (Camera ↔ App FPT Life)",
                 "ixit_id": "AuthMech-Signaling-P2P",
                 "name": "Xác thực Ứng dụng ↔ Camera (MQTTS Signalling & WebRTC P2P)",
                 "port": 8883,

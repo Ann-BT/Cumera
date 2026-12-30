@@ -99,7 +99,7 @@ SSLKEYLOG_PATH = os.path.join(CAPTURES_DIR, "sslkeys.log")
 os.environ["SSLKEYLOGFILE"] = SSLKEYLOG_PATH
 
 sys.path.insert(0, TOOLKIT_DIR)
-from pcap_recorder import start_pcap_capture as _orig_start_pcap_capture, stop_pcap_capture, find_wireshark_tool_bin, find_nmap_bin
+from pcap_recorder import start_pcap_capture as _orig_start_pcap_capture, stop_pcap_capture, find_wireshark_tool_bin, find_nmap_bin, archive_if_exists
 
 RECORD_PCAP: bool = True
 
@@ -767,6 +767,145 @@ def audit_commech_1_web(wait_sec: float = 3.0, auth_type: str = "auto") -> Dict[
         res["status"] = "FAIL"
         res["error"] = str(e)
         res["downgrade_test"] = {"pass": False, "detail": f"Không thể kết nối HTTPS cổng {HTTPS_PORT}: {e}"}
+    finally:
+        time.sleep(0.8)
+        stop_pcap_capture(pcap_proc)
+        res["pcap_file"] = pcap_path
+        res["pcap_packet_count"] = get_pcap_packet_count(pcap_path)
+        _enforce_pcap_requirement(res)
+    return res
+
+
+def audit_commech_web_http(wait_sec: float = 3.0, auth_type: str = "auto") -> Dict[str, Any]:
+    """Đo kiểm ComMech-Web-HTTP: Giao diện Web qua HTTP bản rõ (RFC 7235) - Kiểm tra cảnh báo hạ cấp khi không ép buộc HTTPS."""
+    console.print(f"\n[*] Đang chủ động đo kiểm [bold cyan]ComMech-Web-HTTP: Web Interface thường (TCP/{DUT_IP}:{HTTP_PORT}) [Cơ chế: {auth_type}][/bold cyan]...")
+    res = {
+        "id": "ComMech-Web-HTTP",
+        "name": f"Web Interface thường (HTTP/{HTTP_PORT})",
+        "port": HTTP_PORT,
+        "proto": "HTTP Cleartext (RFC 7235)",
+        "direction": "DUT Server (Tool Probe)",
+        "auth_mode_selected": auth_type,
+        "pcap": "commech-web_http.pcap",
+        "aliases": ["commech-web_http.pcap"]
+    }
+
+    pcap_proc, pcap_path = start_pcap_capture(DUT_IP, f"ip host {DUT_IP} and tcp port {HTTP_PORT}", prefix="commech_web_http")
+    time.sleep(0.8)
+    port_open = False
+    cleartext_served = False
+    try:
+        s_http = socket.socket()
+        s_http.settimeout(1.5)
+        r_http = s_http.connect_ex((DUT_IP, HTTP_PORT))
+        s_http.close()
+        port_open = (r_http == 0)
+
+        if port_open:
+            try:
+                r80 = requests.get(f"http://{DUT_IP}:{HTTP_PORT}/", timeout=2.5, allow_redirects=False)
+                if r80.status_code in (301, 302, 307, 308):
+                    res[f"http_port_{HTTP_PORT}"] = f"ĐÃ CHUYỂN HƯỚNG SANG HTTPS (HTTP {r80.status_code})"
+                else:
+                    res[f"http_port_{HTTP_PORT}"] = f"MỞ (HTTP {r80.status_code})"
+                    cleartext_served = True
+            except Exception:
+                res[f"http_port_{HTTP_PORT}"] = "MỞ (Không phản hồi HTTP rõ)"
+        else:
+            res[f"http_port_{HTTP_PORT}"] = "ĐÃ ĐÓNG / VÔ HIỆU HÓA HOÀN TOÀN (TCP RST)"
+
+        if not port_open:
+            res["status"] = "PASS"
+            res["downgrade_test"] = {
+                "pass": True,
+                "detail": f"ĐẠT: Cổng Web bản rõ {HTTP_PORT} đã đóng hoàn toàn, bắt buộc dùng HTTPS mã hóa."
+            }
+        elif cleartext_served:
+            res["status"] = "WARN"
+            res["downgrade_test"] = {
+                "pass": False,
+                "detail": f"CẢNH BÁO HẠ CẤP: Cổng Web bản rõ {HTTP_PORT} vẫn mở và phục vụ nội dung không mã hóa (không chuyển hướng HTTPS). "
+                          f"Cần khuyến nghị tắt HTTP thường / bắt buộc HTTPS theo QCVN 11."
+            }
+        else:
+            res["status"] = "PASS"
+            res["downgrade_test"] = {
+                "pass": True,
+                "detail": f"ĐẠT: Cổng Web {HTTP_PORT} mở nhưng chuyển hướng bắt buộc sang HTTPS."
+            }
+    except Exception as e:
+        res["status"] = "WARN"
+        res["downgrade_test"] = {"pass": False, "detail": f"Cổng Web bản rõ {HTTP_PORT} gặp sự cố: {e}"}
+    finally:
+        time.sleep(0.8)
+        stop_pcap_capture(pcap_proc)
+        res["pcap_file"] = pcap_path
+        res["pcap_packet_count"] = get_pcap_packet_count(pcap_path)
+        _enforce_pcap_requirement(res)
+    return res
+
+
+def audit_commech_onvif_http(wait_sec: float = 3.0, auth_type: str = "auto") -> Dict[str, Any]:
+    """Đo kiểm ComMech-ONVIF-HTTP: Dịch vụ ONVIF qua HTTP bản rõ - Kiểm tra cảnh báo hạ cấp khi không ép buộc ONVIF over HTTPS."""
+    console.print(f"\n[*] Đang chủ động đo kiểm [bold cyan]ComMech-ONVIF-HTTP: ONVIF Interface thường (TCP/{DUT_IP}:{ONVIF_HTTP_PORT}{ONVIF_PATH}) [Cơ chế: {auth_type}][/bold cyan]...")
+    res = {
+        "id": "ComMech-ONVIF-HTTP",
+        "name": f"ONVIF Interface thường (HTTP/{ONVIF_HTTP_PORT})",
+        "port": ONVIF_HTTP_PORT,
+        "proto": "HTTP SOAP (WS-Security)",
+        "direction": "DUT Server (Tool Probe)",
+        "auth_mode_selected": auth_type,
+        "pcap": "commech-onvif_http.pcap",
+        "aliases": ["commech-onvif_http.pcap"]
+    }
+
+    pcap_proc, pcap_path = start_pcap_capture(DUT_IP, f"ip host {DUT_IP} and tcp port {ONVIF_HTTP_PORT}", prefix="commech_onvif_http")
+    time.sleep(0.8)
+    port_open = False
+    cleartext_served = False
+    try:
+        s_onvif = socket.socket()
+        s_onvif.settimeout(1.5)
+        r_onvif = s_onvif.connect_ex((DUT_IP, ONVIF_HTTP_PORT))
+        s_onvif.close()
+        port_open = (r_onvif == 0)
+
+        if port_open:
+            http_url = f"http://{DUT_IP}:{ONVIF_HTTP_PORT}{ONVIF_PATH}"
+            try:
+                r = requests.post(http_url, data="<soap/>", headers={"Content-Type": "application/soap+xml"}, timeout=2.5, allow_redirects=False)
+                if r.status_code in (301, 302, 307, 308, 403, 404):
+                    res[f"onvif_http_port_{ONVIF_HTTP_PORT}"] = f"ĐÃ CHẶN/CHUYỂN HƯỚNG (HTTP {r.status_code})"
+                else:
+                    res[f"onvif_http_port_{ONVIF_HTTP_PORT}"] = f"MỞ (HTTP {r.status_code})"
+                    cleartext_served = True
+            except Exception:
+                res[f"onvif_http_port_{ONVIF_HTTP_PORT}"] = "MỞ (Không phản hồi SOAP rõ)"
+        else:
+            res[f"onvif_http_port_{ONVIF_HTTP_PORT}"] = "ĐÃ ĐÓNG / VÔ HIỆU HÓA HOÀN TOÀN (TCP RST)"
+
+        if not port_open:
+            res["status"] = "PASS"
+            res["downgrade_test"] = {
+                "pass": True,
+                "detail": f"ĐẠT: Cổng ONVIF bản rõ {ONVIF_HTTP_PORT} đã đóng hoàn toàn, bắt buộc dùng ONVIF over HTTPS."
+            }
+        elif cleartext_served:
+            res["status"] = "WARN"
+            res["downgrade_test"] = {
+                "pass": False,
+                "detail": f"CẢNH BÁO HẠ CẤP: Dịch vụ ONVIF bản rõ cổng {ONVIF_HTTP_PORT} vẫn phản hồi SOAP không mã hóa. "
+                          f"Cần khuyến nghị tắt ONVIF over HTTP / bắt buộc HTTPS theo QCVN 11."
+            }
+        else:
+            res["status"] = "PASS"
+            res["downgrade_test"] = {
+                "pass": True,
+                "detail": f"ĐẠT: Cổng ONVIF HTTP {ONVIF_HTTP_PORT} mở nhưng bị chặn/chuyển hướng, không phục vụ SOAP rõ."
+            }
+    except Exception as e:
+        res["status"] = "WARN"
+        res["downgrade_test"] = {"pass": False, "detail": f"Cổng ONVIF bản rõ {ONVIF_HTTP_PORT} gặp sự cố: {e}"}
     finally:
         time.sleep(0.8)
         stop_pcap_capture(pcap_proc)
@@ -4573,6 +4712,7 @@ def run_all_commech_servers(record_pcap: bool = True) -> int:
 
     if record_pcap and pcap_path and os.path.exists(pcap_path):
         dst_pcap = os.path.join(EVIDENCE_DIR, "commech_all_servers.pcap")
+        archive_if_exists(dst_pcap)
         shutil.copy2(pcap_path, dst_pcap)
         pkt_cnt = get_pcap_packet_count(dst_pcap)
         console.print(f"[bold green][+] Đã lưu bằng chứng PCAP toàn bộ phiên server: [bold white]{dst_pcap}[/bold white] ({pkt_cnt} gói tin)[/bold green]\n")
@@ -4625,10 +4765,12 @@ def main():
     audit_map = {
         "web": audit_commech_1_web,
         "1": audit_commech_1_web,
+        "web_http": audit_commech_web_http,
         "ssh": audit_commech_2_ssh,
         "2": audit_commech_2_ssh,
         "onvif": audit_commech_3_onvif,
         "3": audit_commech_3_onvif,
+        "onvif_http": audit_commech_onvif_http,
         "snmp": audit_commech_4_snmp,
         "snmpv3": audit_commech_4_snmp,
         "4": audit_commech_4_snmp,
@@ -4665,15 +4807,15 @@ def main():
     t_arg = args.id.replace("ComMech-", "").replace("commech-", "").lower().strip()
     if t_arg in ["all", "all-mechs"]:
         if t_arg == "all-mechs":
-            target_ids = ["web", "ssh", "onvif", "snmp", "cms", "rtsps", "rtspclear", "mqtt", "syslog", "smb", "smtps", "smtp", "ftps", "sftp", "ftp", "cloud"]
+            target_ids = ["web", "web_http", "ssh", "onvif", "onvif_http", "snmp", "cms", "rtsps", "rtspclear", "mqtt", "syslog", "smb", "smtps", "smtp", "ftps", "sftp", "ftp", "cloud"]
         elif is_oryza:
             # Theo bảng kê IXIT 11 của Oryza: ComMech-Web, ComMech-RTSPS, ComMech-ONVIF, ComMech-CMS, ComMech-FTPS, ComMech-SMTPS, ComMech-SNMP (cùng tùy chọn SFTP/FTP/SMTP)
-            target_ids = ["web", "rtsps", "rtspclear", "onvif", "cms", "ftps", "smtps", "sftp", "smtp", "snmp"]
+            target_ids = ["web", "web_http", "rtsps", "rtspclear", "onvif", "onvif_http", "cms", "ftps", "smtps", "sftp", "smtp", "snmp"]
         elif is_dahua:
             # Danh mục đầy đủ đa cổng cho Dahua: Web HTTPS, SSH, ONVIF, SNMP, Proprietary TLS/TCP, RTSPS, MQTT, Syslog, SMB, SMTPS/SMTP, FTPS/SFTP/FTP, Cloud
-            target_ids = ["web", "ssh", "onvif", "snmp", "proprietary_tls", "proprietary", "rtsps", "rtspclear", "mqtt", "syslog", "smb", "smtps", "smtp", "ftps", "sftp", "ftp", "cloud"]
+            target_ids = ["web", "web_http", "ssh", "onvif", "onvif_http", "snmp", "proprietary_tls", "proprietary", "rtsps", "rtspclear", "mqtt", "syslog", "smb", "smtps", "smtp", "ftps", "sftp", "ftp", "cloud"]
         else:
-            target_ids = ["web", "ssh", "onvif", "snmp", "mqtt", "syslog", "smb", "smtps", "smtp", "sftp", "ftps", "rtsps", "rtspclear", "cloud"]
+            target_ids = ["web", "web_http", "ssh", "onvif", "onvif_http", "snmp", "mqtt", "syslog", "smb", "smtps", "smtp", "sftp", "ftps", "rtsps", "rtspclear", "cloud"]
     elif "," in t_arg:
         target_ids = [k.strip() for k in t_arg.split(",") if k.strip()]
     elif t_arg in audit_map:
@@ -4696,7 +4838,7 @@ def main():
                     res = audit_map[cid](port=DAHUA_TLS_PORT, wait_sec=args.wait, record_pcap=not args.no_pcap, forever=args.forever)
                 elif cid in ("proprietary", "37777"):
                     res = audit_map[cid](port=DAHUA_TCP_PORT, wait_sec=args.wait, record_pcap=not args.no_pcap, forever=args.forever)
-                elif cid in ("1", "web", "3", "onvif", "10", "rtsps", "rtsp", "rtspclear", "rtsp_plain"):
+                elif cid in ("1", "web", "web_http", "3", "onvif", "onvif_http", "10", "rtsps", "rtsp", "rtspclear", "rtsp_plain"):
                     res = audit_map[cid](wait_sec=args.wait, auth_type=args.auth_type)
                 else:
                     res = audit_map[cid](wait_sec=args.wait)
@@ -4706,6 +4848,7 @@ def main():
                     if "pcap_file" in res and os.path.exists(res["pcap_file"]):
                         std_name = res.get("pcap", f"commech-{cid}.pcap")
                         dst_pcap = os.path.join(EVIDENCE_DIR, std_name)
+                        archive_if_exists(dst_pcap)
                         shutil.copy2(res["pcap_file"], dst_pcap)
                         res["evidence_pcap"] = dst_pcap
                         # Tự động dọn dẹp các tệp alias cũ/thừa để bảo đảm mỗi bài đo chỉ có đúng 1 tệp PCAP.

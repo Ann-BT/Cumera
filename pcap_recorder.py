@@ -21,6 +21,26 @@ SSLKEYLOG_PATH = os.path.join(CAPTURES_DIR, "sslkeys.log")
 os.makedirs(CAPTURES_DIR, exist_ok=True)
 os.environ["SSLKEYLOGFILE"] = SSLKEYLOG_PATH
 
+def archive_if_exists(dst_path: str) -> None:
+    """
+    Nếu dst_path đã tồn tại (kết quả của lần chạy AuthMech/ComMech trước), đổi tên
+    file cũ sang "<tên> (N).<ext>" (N tăng dần) thay vì để lần ghi tiếp theo ghi đè
+    mất bằng chứng cũ. Tên canonical (dst_path) luôn trỏ tới kết quả MỚI NHẤT.
+    """
+    if not os.path.exists(dst_path):
+        return
+    base, ext = os.path.splitext(dst_path)
+    n = 1
+    while True:
+        candidate = f"{base} ({n}){ext}"
+        if not os.path.exists(candidate):
+            try:
+                os.replace(dst_path, candidate)
+            except Exception:
+                pass
+            return
+        n += 1
+
 def find_wireshark_tool_bin(tool_name: str) -> str:
     """
     Resolve a Wireshark-suite executable (tshark/capinfos/...) across Linux,

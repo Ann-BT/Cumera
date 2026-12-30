@@ -280,6 +280,7 @@ class DahuaCameraAdapter(BaseCameraAdapter):
         return [
             {
                 "id": "AuthMech-Web",
+                "direction": "Server (LAN)",
                 "ixit_id": "Web-Authmech",
                 "name": "Web Admin Interface (HTTPS)",
                 "port": https_p,
@@ -295,6 +296,7 @@ class DahuaCameraAdapter(BaseCameraAdapter):
             },
             {
                 "id": "AuthMech-Web-HTTP",
+                "direction": "Server (LAN)",
                 "ixit_id": "Web-HTTP-Authmech",
                 "name": "Web Admin Interface (HTTP)",
                 "port": http_p,
@@ -310,6 +312,7 @@ class DahuaCameraAdapter(BaseCameraAdapter):
             },
             {
                 "id": "AuthMech-SSH",
+                "direction": "Server (LAN)",
                 "ixit_id": "SSH-Authmech",
                 "name": "SSH Remote CLI",
                 "port": ssh_p,
@@ -325,6 +328,7 @@ class DahuaCameraAdapter(BaseCameraAdapter):
             },
             {
                 "id": "AuthMech-RTSP",
+                "direction": "Server (LAN)",
                 "ixit_id": "RTSP-Authmech",
                 "name": "RTSP Streaming (RFC 2326, Port 554)",
                 "port": rtsp_p,
@@ -340,6 +344,7 @@ class DahuaCameraAdapter(BaseCameraAdapter):
             },
             {
                 "id": "AuthMech-RTSPS",
+                "direction": "Server (LAN)",
                 "ixit_id": "RTSPS-Authmech",
                 "name": "RTSPS Media Stream (TLS / Port 443)",
                 "port": rtsps_p,
@@ -355,6 +360,7 @@ class DahuaCameraAdapter(BaseCameraAdapter):
             },
             {
                 "id": "AuthMech-ONVIF-HTTPS",
+                "direction": "Server (LAN)",
                 "ixit_id": "AuthMech-Onvif-HTTPS",
                 "name": "ONVIF Device Service (HTTPS)",
                 "port": onvif_https_p,
@@ -370,6 +376,7 @@ class DahuaCameraAdapter(BaseCameraAdapter):
             },
             {
                 "id": "AuthMech-ONVIF-HTTP",
+                "direction": "Server (LAN)",
                 "ixit_id": "AuthMech-Onvif-HTTP",
                 "name": "ONVIF Device Service (HTTP)",
                 "port": onvif_http_p,
@@ -385,6 +392,7 @@ class DahuaCameraAdapter(BaseCameraAdapter):
             },
             {
                 "id": "AuthMech-Proprietary-TLS",
+                "direction": "Server (LAN)",
                 "ixit_id": "Proprietary-TLS-Authmech",
                 "name": "Dahua Proprietary Protocol (Clients / TLS 443)",
                 "port": p_dahua_tls,
@@ -400,6 +408,7 @@ class DahuaCameraAdapter(BaseCameraAdapter):
             },
             {
                 "id": "AuthMech-Proprietary-TCP",
+                "direction": "Server (LAN)",
                 "ixit_id": "Proprietary-TCP-Authmech",
                 "name": "Dahua Proprietary Protocol (TCP 37777)",
                 "port": p_dahua_tcp,
@@ -415,6 +424,7 @@ class DahuaCameraAdapter(BaseCameraAdapter):
             },
             {
                 "id": "AuthMech-App",
+                "direction": "Server (LAN)",
                 "ixit_id": "AppClient-Authmech",
                 "name": "App Client (Mobile DMSS)",
                 "port": https_p,
@@ -433,6 +443,7 @@ class DahuaCameraAdapter(BaseCameraAdapter):
     def get_commech_definitions(self) -> List[Dict[str, Any]]:
         p_https = int(self.service_ports.get("https") or self.https_port or 443)
         p_http = int(self.service_ports.get("http") or self.http_port or 80)
+        p_onvif_http = int(self.service_ports.get("onvif_http") or self.http_port or 80)
         p_rtsp = int(self.service_ports.get("rtsp") or 554)
         p_rtsps = int(self.service_ports.get("rtsps") or 443)
         p_ssh = int(self.service_ports.get("ssh") or 22)
@@ -463,6 +474,18 @@ class DahuaCameraAdapter(BaseCameraAdapter):
                 "ixit_declared": True,
             },
             {
+                "id": "ComMech-Web-HTTP",
+                "name": "Web Interface (HTTP Cleartext)",
+                "port": f"{p_http}/tcp",
+                "direction": "Server (LAN)",
+                "protocol": "HTTP Cleartext (RFC 7235)",
+                "downgrade": "Cảnh báo khi HTTP rõ còn mở song song HTTPS",
+                "test_cmd": "python tool17_commech_auditor.py --id web_http",
+                "enum_cmd": "python tool17_commech_auditor.py --enum web_http",
+                "pcap_name": "commech-web_http.pcap",
+                "ixit_declared": False,
+            },
+            {
                 "id": "ComMech-SSH",
                 "name": "SSH Remote CLI",
                 "port": f"{p_ssh}/tcp",
@@ -485,6 +508,18 @@ class DahuaCameraAdapter(BaseCameraAdapter):
                 "enum_cmd": "python tool17_commech_auditor.py --enum onvif",
                 "pcap_name": "commech-onvif.pcap",
                 "ixit_declared": True,
+            },
+            {
+                "id": "ComMech-ONVIF-HTTP",
+                "name": "ONVIF Interface (HTTP Cleartext)",
+                "port": f"{p_onvif_http}/tcp",
+                "direction": "Server (LAN)",
+                "protocol": "HTTP SOAP (WS-Security, không TLS)",
+                "downgrade": "Cảnh báo khi ONVIF rõ còn mở song song HTTPS",
+                "test_cmd": "python tool17_commech_auditor.py --id onvif_http",
+                "enum_cmd": "python tool17_commech_auditor.py --enum onvif_http",
+                "pcap_name": "commech-onvif_http.pcap",
+                "ixit_declared": False,
             },
             {
                 "id": "ComMech-SNMP",
