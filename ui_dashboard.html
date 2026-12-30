@@ -141,6 +141,12 @@
       opacity: 0.6;
       cursor: not-allowed;
     }
+    /* Input dùng kèm <datalist> (vd: Đường dẫn RTSP/ONVIF) được Chromium tự vẽ
+       thêm nút mũi tên gợi ý riêng, không liên quan tới select ở trên — ẩn đi
+       vì phần gợi ý vẫn hoạt động khi gõ, không cần nút bấm này. */
+    input[list]::-webkit-calendar-picker-indicator {
+      display: none;
+    }
     /* Where supported, re-skin the native option list itself so the open
        dropdown matches the app's dark rounded surfaces instead of the
        browser's own light, square-cornered popup. Browsers without this
