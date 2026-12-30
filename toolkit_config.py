@@ -62,6 +62,7 @@ DEFAULT_SERVICE_PORTS: Dict[str, Any] = {
     "sftp_receiver": [21, 22],
     "alarm_receiver_http": 8088,
     "alarm_receiver_https": 8443,
+    "rtmp_receiver": 1935,
 }
 
 COMMON_RTSP_PATHS: List[str] = [
@@ -153,6 +154,7 @@ def normalize_service_ports(sp: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     out["alarm_receiver_https"] = _safe_port(
         raw.get("alarm_receiver_https"), DEFAULT_SERVICE_PORTS["alarm_receiver_https"]
     )
+    out["rtmp_receiver"] = _safe_port(raw.get("rtmp_receiver"), DEFAULT_SERVICE_PORTS["rtmp_receiver"])
 
     # Keep any extra user-defined custom keys intact
     for k, v in raw.items():

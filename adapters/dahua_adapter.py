@@ -690,4 +690,16 @@ class DahuaCameraAdapter(BaseCameraAdapter):
                 "pcap_name": "alarm_webhook_audit.pcap",
                 "ixit_declared": True,
             },
+            {
+                "id": "ComMech-RTMP",
+                "name": "RTMP Push Stream (H.264)",
+                "port": f"{self.service_ports.get('rtmp_receiver') or 1935}/tcp",
+                "direction": "Client (Out)",
+                "protocol": "RTMP Handshake + AMF0 connect/publish (Plaintext)",
+                "downgrade": "Cảnh báo truyền rõ RTMP; Khuyến nghị RTMPS nếu camera hỗ trợ",
+                "test_cmd": "python tool_rtmp_receiver.py",
+                "server_cmd": "python tool_rtmp_receiver.py --forever",
+                "pcap_name": "rtmp_push_audit.pcap",
+                "ixit_declared": True,
+            },
         ]

@@ -397,6 +397,7 @@ _CONFIG_PORT_FIELD_MAP = {
     "ftp_port": ("ftp_clear",),
     "alarm_http_port": ("alarm_receiver_http",),
     "alarm_https_port": ("alarm_receiver_https",),
+    "rtmp_port": ("rtmp_receiver",),
 }
 
 
@@ -1044,8 +1045,8 @@ async def upload_telemetry_geoip_pcap(request: Request, filename: str = "uploade
     body = await request.body()
     if not body:
         raise HTTPException(status_code=400, detail="Tệp PCAP rỗng.")
-    if len(body) > 250 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Tệp PCAP vượt quá giới hạn 250MB.")
+    if len(body) > 2 * 1024 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Tệp PCAP vượt quá giới hạn 2GB.")
 
     uploads_dir = CAPTURES_DIR / "uploads"
     uploads_dir.mkdir(parents=True, exist_ok=True)

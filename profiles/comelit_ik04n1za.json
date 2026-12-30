@@ -9,7 +9,7 @@
     "00:25:29:4A:9F:3C",
     "00:25:29:4C:96:17"
   ],
-  "evidence_base_dir": "C:\\Users\\User\\Desktop\\PSI\\Commelit\\Bằng chứng",
+  "evidence_base_dir": "C:\\Users\\User\\Desktop\\PSI\\26092901 - HS-D071WL\\Bằng chứng",
   "firmware_config": {
     "base_dir": "/home/merlin/PSI/26111704 - IK04N1ZA",
     "new": "Test version/IE_AI_UI1F_S4-C-4MP_532.60529_ec71763bf8_20261106.160527_IT19.pkg",
@@ -18,7 +18,7 @@
     "note": "Thư mục 'dummy FW' và 'old version' còn chứa thêm bản cho biến thể E3B-A-8MP — kiểm tra đúng biến thể phần cứng trước khi dùng cho test downgrade/upgrade."
   },
   "target_camera": {
-    "ip": "192.168.68.150",
+    "ip": "192.168.99.144",
     "model": "Comelit",
     "firmware": "532.60529",
     "username": "admin",
@@ -56,7 +56,7 @@
     "rtsp_cleartext": 554,
     "rtsps": 322,
     "rtsps_tls": 322,
-    "rtsp_path": "/axis-media/media.amp",
+    "rtsp_path": "/profile2",
     "ssh": 22,
     "snmp": 161,
     "snmp_udp": 161,

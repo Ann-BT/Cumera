@@ -71,6 +71,11 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 sys.path.insert(0, TOOLKIT_DIR)
 from pcap_recorder import display_wireshark_panel, enable_ssl_keylog
+from rtmp_proto import (
+    do_server_handshake, RTMPChunkReader, amf0_decode_all,
+    send_window_ack_size, send_set_peer_bandwidth, send_set_chunk_size,
+    send_connect_result, send_create_stream_result, send_publish_start,
+)
 
 # Host Keys cho SFTP / SSH
 RSA_KEY_PATH = os.path.join(TOOLKIT_DIR, "host_rsa.key")
@@ -888,6 +893,85 @@ def handle_alarm_client(conn, addr, is_ssl=False):
         try: conn.close()
         except: pass
 
+def handle_rtmp_client(conn, addr):
+    """Hoàn tất bắt tay RTMP, bóc tách lệnh connect/createStream/publish từ camera."""
+    try:
+        conn.settimeout(15.0)
+        if not do_server_handshake(conn):
+            return
+
+        reader = RTMPChunkReader(conn)
+        app = None
+        tc_url = None
+        flash_ver = None
+        stream_key = None
+        publish_type = None
+        connect_tx = 1.0
+        create_stream_tx = None
+        got_publish = False
+        deadline = time.time() + 15.0
+
+        while time.time() < deadline and not got_publish:
+            csid, type_id, stream_id, payload = reader.read_message()
+            if type_id != 20:  # Chỉ quan tâm AMF0 Command Message
+                continue
+            values = amf0_decode_all(payload)
+            if not values or not isinstance(values[0], str):
+                continue
+            cmd = values[0]
+
+            if cmd == "connect" and len(values) >= 3 and isinstance(values[2], dict):
+                connect_tx = values[1] if isinstance(values[1], (int, float)) else 1.0
+                obj = values[2]
+                app = obj.get("app")
+                tc_url = obj.get("tcUrl")
+                flash_ver = obj.get("flashVer") or obj.get("flashver")
+                send_window_ack_size(conn)
+                send_set_peer_bandwidth(conn)
+                send_set_chunk_size(conn, 4096)
+                reader.chunk_size = 4096
+                send_connect_result(conn, connect_tx)
+            elif cmd == "createStream":
+                create_stream_tx = values[1] if len(values) >= 2 else 1.0
+                send_create_stream_result(conn, create_stream_tx, 1.0)
+            elif cmd in ("publish", "FCPublish"):
+                if len(values) >= 4:
+                    stream_key = values[3] if isinstance(values[3], str) else None
+                    publish_type = values[4] if len(values) >= 5 and isinstance(values[4], str) else "live"
+                if cmd == "publish":
+                    send_publish_start(conn, stream_id or 1)
+                    got_publish = True
+
+        if not (app or stream_key):
+            return
+
+        evt_data = {
+            "app": app,
+            "tc_url": tc_url,
+            "flash_ver": flash_ver,
+            "stream_key": stream_key,
+            "publish_type": publish_type,
+            "evaluation": "WARN",
+        }
+        record_event("rtmp", f"{addr[0]}:{addr[1]}", evt_data)
+        print(f"[*] [DAEMON RTMP] Thu nhận publish từ {addr[0]}:{addr[1]} (app='{app}', key='{stream_key}')")
+
+        # Giữ kết nối thêm chút để camera đẩy vài gói Video/Audio đầu tiên vào PCAP
+        if got_publish:
+            end = time.time() + 3.0
+            while time.time() < end:
+                try:
+                    reader.read_message()
+                except Exception:
+                    break
+    except Exception:
+        pass
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
 # ----------------- VÒNG LẶP ACCEPT VÀ QUẢN LÝ TIẾN TRÌNH -----------------
 def accept_thread(sock, handler, *args):
     while True:
@@ -899,7 +983,7 @@ def accept_thread(sock, handler, *args):
 
 def start_tcpdump_capture() -> Optional[subprocess.Popen]:
     """Khởi động bắt toàn bộ gói tin đến các cổng máy chủ (tcpdump trên Linux, tshark trên Windows)."""
-    bpf = "tcp port 21 or tcp port 22 or tcp port 25 or tcp port 465 or tcp port 587 or tcp port 8088 or tcp port 8443"
+    bpf = "tcp port 21 or tcp port 22 or tcp port 25 or tcp port 465 or tcp port 587 or tcp port 8088 or tcp port 8443 or tcp port 1935"
     try:
         if sys.platform == "win32":
             from pcap_recorder import find_wireshark_tool_bin, detect_outbound_interface
@@ -942,7 +1026,8 @@ def run_daemon_server():
         (465, handle_smtp_client, (465,)),
         (587, handle_smtp_client, (587,)),
         (8088, handle_alarm_client, (False,)),
-        (8443, handle_alarm_client, (True,))
+        (8443, handle_alarm_client, (True,)),
+        (1935, handle_rtmp_client, ())
     ]
 
     active_socks = []
@@ -1149,6 +1234,29 @@ def analyze_and_display_event(event: Dict[str, Any]):
             title=f"BẰNG CHỨNG GÓI TIN WIRESHARK ALARM WEBHOOK ({proto})"
         )
 
+    elif srv == "RTMP":
+        console.print(f"  • Ứng dụng (app)                    : [bold cyan]{d.get('app', 'N/A')}[/bold cyan]")
+        console.print(f"  • tcUrl camera gửi lên               : {d.get('tc_url', 'N/A')}")
+        console.print(f"  • Client (flashVer)                 : {d.get('flash_ver', 'N/A')}")
+        console.print(f"  • Mã luồng (Stream key)              : [bold yellow]{d.get('stream_key', 'N/A')}[/bold yellow]")
+        console.print(f"  • Kiểu publish                       : {d.get('publish_type', 'live')}")
+        console.print("  • Đánh giá QCVN 11                  : [bold yellow][WARN] RTMP KHÔNG MÃ HÓA (khuyến nghị dùng RTMPS nếu camera hỗ trợ)[/bold yellow]")
+
+        filters = [
+            ("Toàn bộ lưu lượng RTMP", "tcp.port == 1935 || rtmp"),
+            ("Bắt tay RTMP (Handshake C0/C1/C2)", "tcp.port == 1935 && tcp.len == 1537 || tcp.len == 1536"),
+            ("Lệnh connect() của camera", "tcp.port == 1935 && rtmp.amf0.string == \"connect\""),
+            ("Lệnh publish() kèm mã luồng (Stream key)", "tcp.port == 1935 && rtmp.amf0.string == \"publish\""),
+        ]
+        display_wireshark_panel(
+            console,
+            DAEMON_PCAP_FILE,
+            filters,
+            is_tls=False,
+            sort_tip="Click tiêu đề cột No. để xem: TCP Handshake → RTMP C0/C1/C2 → connect() → createStream() → publish() kèm Stream key → gói Video/Audio H.264.",
+            title="BẰNG CHỨNG GÓI TIN WIRESHARK RTMP PUSH (PORT 1935)"
+        )
+
 def wait_and_analyze_service(service_name: str, timeout: int = 60):
     """
     Hàm chờ và bóc tách trực tiếp cho Menu:
@@ -1164,14 +1272,16 @@ def wait_and_analyze_service(service_name: str, timeout: int = 60):
         "sftp": "Cổng 22 (hoặc Cổng 21 nếu chọn FTP)",
         "ftp": "Cổng 21",
         "smtp": "Cổng 465 (SMTPS), 587 (STARTTLS), hoặc 25",
-        "alarm": f"http://{primary_ip}:8088/alarm hoặc https://{primary_ip}:8443/alarm"
+        "alarm": f"http://{primary_ip}:8088/alarm hoặc https://{primary_ip}:8443/alarm",
+        "rtmp": f"rtmp://{primary_ip}:1935/live (điền vào mục Server Address của camera)"
     }
 
     service_title = {
         "sftp": "SFTP / FTP SERVER",
         "ftp": "PLAIN FTP SERVER",
         "smtp": "SMTP EMAIL SERVER",
-        "alarm": "ALARM WEBHOOK SERVER"
+        "alarm": "ALARM WEBHOOK SERVER",
+        "rtmp": "RTMP PUSH SERVER"
     }.get(service_name, service_name.upper())
 
     console.print("\n" + "=" * 80)

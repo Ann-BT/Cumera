@@ -987,7 +987,17 @@ def run_inpval1_user_input_validation(target_ip: str, https_port: int) -> List[D
     code, text, ms = send_onvif_soap(onvif_url, soap_cmd_inj, wsse)
     time.sleep(0.5)
     ping_alive, _ = check_icmp_integrity(target_ip)
-    pass_s1 = (code in (400, 500) and ping_alive)
+    # code == 0 (ConnectionError/Timeout) chỉ chứng minh kết nối bị đóng/reset, KHÔNG
+    # chứng minh lệnh shell đã thực thi. Phải dựa vào ping_alive để phân biệt:
+    #   - ping_alive=True  -> DUT còn sống, chỉ là đóng kết nối sớm -> từ chối hợp lệ (PASS)
+    #   - ping_alive=False -> DUT có thể đã crash/reboot do payload -> vẫn FAIL
+    pass_s1 = ping_alive and (code in (400, 500) or code == 0)
+    if not ping_alive:
+        detail_s1 = "Lỗi: DUT mất phản hồi ICMP sau khi tiêm payload (nghi ngờ crash/reboot)"
+    elif pass_s1:
+        detail_s1 = "DUT từ chối/ngắt kết nối với ký tự điều khiển shell, host duy trì alive"
+    else:
+        detail_s1 = f"DUT chấp nhận payload mà không từ chối (HTTP {code}), nghi ngờ không sanitize"
     results.append({
         "id": "InpVal-1.12",
         "category": "Sanitize Input",
@@ -995,7 +1005,7 @@ def run_inpval1_user_input_validation(target_ip: str, https_port: int) -> List[D
         "input": "Hostname='camera; reboot; $(id)'",
         "status_code": code,
         "raw_evidence": _raw_evidence(code, text),
-        "detail": "DUT từ chối/sanitize ký tự điều khiển shell, host duy trì alive" if pass_s1 else "Lỗi: DUT thực thi lệnh nguy hiểm",
+        "detail": detail_s1,
         "pass": pass_s1,
         "latency_ms": ms
     })
@@ -1025,7 +1035,17 @@ def run_inpval1_user_input_validation(target_ip: str, https_port: int) -> List[D
       <Filter xmlns="http://www.onvif.org/ver10/schema">' OR '1'='1' -- </Filter>
     </GetUsers>"""
     code, text, ms = send_onvif_soap(onvif_url, soap_sqli, wsse)
-    pass_s3 = (code in (200, 400, 500) and "syntax error" not in text.lower() and "sqlite" not in text.lower())
+    # code == 0 nghĩa là kết nối bị đóng/reset trước khi có response -> không có body
+    # để mà rò rỉ cú pháp SQL/CSDL, nên đây vẫn là một hình thức an toàn, không phải FAIL.
+    text_lower = text.lower()
+    has_leak = "syntax error" in text_lower or "sqlite" in text_lower
+    pass_s3 = (code == 0 or code in (200, 400, 500)) and not has_leak
+    if has_leak:
+        detail_s3 = "Lỗi: Rò rỉ thông tin CSDL (phát hiện chuỗi lỗi cú pháp SQL trong response)"
+    elif pass_s3:
+        detail_s3 = "DUT xử lý an toàn, không rò rỉ cấu trúc CSDL hoặc lỗi cú pháp SQL"
+    else:
+        detail_s3 = f"Phản hồi bất thường ngoài dự kiến (HTTP {code})"
     results.append({
         "id": "InpVal-1.14",
         "category": "Sanitize Input",
@@ -1033,7 +1053,7 @@ def run_inpval1_user_input_validation(target_ip: str, https_port: int) -> List[D
         "input": "QueryFilter=\"' OR '1'='1' -- \"",
         "status_code": code,
         "raw_evidence": _raw_evidence(code, text),
-        "detail": "DUT xử lý an toàn, không rò rỉ cấu trúc CSDL hoặc lỗi cú pháp SQL" if pass_s3 else "Lỗi: Rò rỉ thông tin CSDL",
+        "detail": detail_s3,
         "pass": pass_s3,
         "latency_ms": ms
     })
@@ -1111,15 +1131,25 @@ def run_inpval2_api_input_validation(target_ip: str, https_port: int) -> List[Di
   </s:Body>
 </s:Envelope>"""
     code_xxe, text_xxe, ms_xxe = send_onvif_soap(onvif_url, "", "", custom_envelope=xxe_payload)
+    # "LỖ LỌT BẢO MẬT: XXE thành công" CHỈ đúng khi text_xxe thực sự chứa nội dung
+    # /etc/passwd bị đọc trộm. code_xxe == 0 (ConnectionError/Timeout) nghĩa là DUT
+    # đã đóng kết nối trước khi trả response -> không có body nào bị lộ -> vẫn an toàn,
+    # không được chấm FAIL chỉ vì mã khác 400/500.
     no_xxe_leak = ("root:" not in text_xxe and "daemon:" not in text_xxe)
-    pass_o2 = (code_xxe in (400, 500) and no_xxe_leak)
+    pass_o2 = no_xxe_leak and (code_xxe == 0 or code_xxe in (400, 500))
+    if not no_xxe_leak:
+        detail_o2 = "LỖ LỌT BẢO MẬT: XXE thành công (phát hiện nội dung /etc/passwd trong response)"
+    elif pass_o2:
+        detail_o2 = "DUT từ chối nạp thực thể DTD ngoài, không rò rỉ tệp /etc/passwd"
+    else:
+        detail_o2 = f"Phản hồi bất thường ngoài dự kiến (HTTP {code_xxe})"
     results.append({
         "id": "InpVal-2.02",
         "category": "ONVIF XSD Schema",
         "name": "XML External Entity (XXE Injection chống lộ tệp)",
         "input": "<!DOCTYPE foo [<!ENTITY xxe SYSTEM 'file:///etc/passwd'>]>",
         "status_code": code_xxe,
-        "detail": "DUT từ chối nạp thực thể DTD ngoài, không rò rỉ tệp /etc/passwd" if pass_o2 else "LỖ LỌT BẢO MẬT: XXE thành công",
+        "detail": detail_o2,
         "pass": pass_o2,
         "latency_ms": ms_xxe
     })
@@ -1130,14 +1160,27 @@ def run_inpval2_api_input_validation(target_ip: str, https_port: int) -> List[Di
       <EvilUnknownTag xmlns="http://www.evil.org/schema">InjectedValue</EvilUnknownTag>
     </GetDeviceInformation>"""
     code_unk, text_unk, ms_unk = send_onvif_soap(onvif_url, soap_unknown_tag, wsse)
-    pass_o3 = (code_unk in (200, 400, 500))  # DUT phải xử lý an toàn (bỏ qua thẻ lạ hoặc trả SOAP Fault)
+    # code_unk == 0 chỉ là ConnectionError/Timeout (DUT đóng kết nối), KHÔNG tự nó
+    # chứng minh "DUT sập dịch vụ". Phải ping lại để phân biệt crash thật với từ chối
+    # hợp lệ bằng cách đóng kết nối.
+    if code_unk in (200, 400, 500):
+        pass_o3 = True
+        detail_o3 = "DUT duy trì tính toàn vẹn, xử lý thẻ lạ an toàn theo chuẩn XSD"
+    else:
+        time.sleep(0.5)
+        ping_alive_o3, _ = check_icmp_integrity(target_ip)
+        pass_o3 = ping_alive_o3
+        detail_o3 = (
+            "DUT ngắt kết nối với thẻ XML lạ nhưng vẫn alive, coi là từ chối hợp lệ"
+            if pass_o3 else "DUT sập dịch vụ (mất phản hồi ICMP sau khi tiêm thẻ lạ)"
+        )
     results.append({
         "id": "InpVal-2.03",
         "category": "ONVIF XSD Schema",
         "name": "Unknown XML Elements Violation (Thẻ XML ngoài schema)",
         "input": "<EvilUnknownTag>InjectedValue</EvilUnknownTag>",
         "status_code": code_unk,
-        "detail": "DUT duy trì tính toàn vẹn, xử lý thẻ lạ an toàn theo chuẩn XSD" if pass_o3 else "DUT sập dịch vụ",
+        "detail": detail_o3,
         "pass": pass_o3,
         "latency_ms": ms_unk
     })

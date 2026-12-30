@@ -9,7 +9,7 @@
     "78:CE:A5:00:77:3F",
     "78:CE:A5:00:77:40"
   ],
-  "evidence_base_dir": "C:\\Users\\User\\Desktop\\PSI\\26091402 - IP43D28\\Bằng chứng",
+  "evidence_base_dir": "C:\\Users\\User\\Desktop\\PSI\\IP43D28",
   "firmware_config": {
     "base_dir": "/home/merlin/PSI/Version 3 - 261109/FW-2",
     "intermediate": "Intermediate Version/v5.2.1615.2412.514.0.1.0.6.encap",
@@ -17,7 +17,7 @@
     "new": "New/v5.2.1615.2412.514.0.1.0.7.encap"
   },
   "target_camera": {
-    "ip": "192.168.99.32",
+    "ip": "192.168.99.152",
     "model": "Trung quoc",
     "firmware": "v5.2.1615.2412.514.0.1.0.6",
     "username": "admin",
@@ -46,8 +46,8 @@
     "onvif_https": 443,
     "onvif_path": "/onvif/device_service",
     "onvif_ws_discovery_udp": 3702,
-    "rtsp": 80,
-    "rtsp_cleartext": 80,
+    "rtsp": 554,
+    "rtsp_cleartext": 554,
     "rtsps": 443,
     "rtsps_tls": 443,
     "rtsp_path": "/snl/live/1/1",

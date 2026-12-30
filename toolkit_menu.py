@@ -178,23 +178,25 @@ def menu_cryptography_and_auth():
 
             if console:
                 console.print(f"\n[bold cyan]=== BÓC TÁCH KẾT NỐI CLIENT TỪ CAMERA (MÁY CHỦ CHẠY SẴN TRÊN IP {primary_ip}) ===[/bold cyan]")
-                console.print("  [dim]Máy chủ ngầm đã mở sẵn các cổng: SFTP (22), FTP (21), Email (25, 465, 587), Alarm (8088, 8443)[/dim]")
+                console.print("  [dim]Máy chủ ngầm đã mở sẵn các cổng: SFTP (22), FTP (21), Email (25, 465, 587), Alarm (8088, 8443), RTMP (1935)[/dim]")
                 console.print("  [bold yellow]1[/bold yellow]. [bold green]Bóc tách SFTP / SSH (Cổng 22)[/bold green] (libssh2, KEXINIT, Ciphers, Wireshark sort)")
                 console.print("  [bold yellow]2[/bold yellow]. [bold yellow]Bóc tách Plain FTP (Cổng 21)[/bold yellow] (Mật khẩu rõ, Passive Mode, Wireshark sort)")
                 console.print("  [bold yellow]3[/bold yellow]. [bold cyan]Bóc tách SMTP Email (Cổng 25, 465, 587)[/bold cyan] (SMTPS, STARTTLS, AUTH LOGIN, Wireshark sort)")
                 console.print("  [bold yellow]4[/bold yellow]. [bold magenta]Bóc tách Alarm Webhook (Cổng 8088 & 8443)[/bold magenta] (HTTP/HTTPS, Authorization, Wireshark sort)")
-                console.print("  [bold yellow]5[/bold yellow]. [bold white]Xem toàn bộ lịch sử các gói tin Test vừa thu nhận[/bold white]")
-                console.print("  [bold yellow]6[/bold yellow]. [dim]Mở máy chủ tương tác dòng lệnh trực tiếp (tool_all_receivers.py)[/dim]")
+                console.print("  [bold yellow]5[/bold yellow]. [bold blue]Bóc tách RTMP Push (Cổng 1935)[/bold blue] (app/tcUrl/Stream key, Wireshark sort)")
+                console.print("  [bold yellow]6[/bold yellow]. [bold white]Xem toàn bộ lịch sử các gói tin Test vừa thu nhận[/bold white]")
+                console.print("  [bold yellow]7[/bold yellow]. [dim]Mở máy chủ tương tác dòng lệnh trực tiếp (tool_all_receivers.py)[/dim]")
                 console.print("  [bold yellow]0[/bold yellow]. [dim]Quay lại[/dim]")
-                sub_choice = Prompt.ask("Chọn dịch vụ phân tích", choices=["1", "2", "3", "4", "5", "6", "0"], default="1").strip()
+                sub_choice = Prompt.ask("Chọn dịch vụ phân tích", choices=["1", "2", "3", "4", "5", "6", "7", "0"], default="1").strip()
             else:
                 print(f"\n=== BÓC TÁCH KẾT NỐI CLIENT TỪ CAMERA (IP {primary_ip}) ===")
                 print("  [1] Bóc tách SFTP / SSH (Cổng 22)")
                 print("  [2] Bóc tách Plain FTP (Cổng 21)")
                 print("  [3] Bóc tách SMTP Email (Cổng 25, 465, 587)")
                 print("  [4] Bóc tách Alarm Webhook (Cổng 8088 & 8443)")
-                print("  [5] Xem toàn bộ lịch sử gói tin vừa thu nhận")
-                print("  [6] Mở máy chủ tương tác trực tiếp")
+                print("  [5] Bóc tách RTMP Push (Cổng 1935)")
+                print("  [6] Xem toàn bộ lịch sử gói tin vừa thu nhận")
+                print("  [7] Mở máy chủ tương tác trực tiếp")
                 print("  [0] Quay lại")
                 sub_choice = input("Chọn dịch vụ phân tích [1]: ").strip() or "1"
 
@@ -207,6 +209,8 @@ def menu_cryptography_and_auth():
             elif sub_choice == "4":
                 rd.wait_and_analyze_service("alarm")
             elif sub_choice == "5":
+                rd.wait_and_analyze_service("rtmp", timeout=120)
+            elif sub_choice == "6":
                 if os.path.exists(rd.EVENTS_FILE):
                     try:
                         with open(rd.EVENTS_FILE, "r", encoding="utf-8") as ef:
@@ -229,7 +233,7 @@ def menu_cryptography_and_auth():
                                 rd.analyze_and_display_event(evts[int(pick) - 1])
                     except Exception as e:
                         console.print(f"[-] Lỗi đọc sự kiện: {e}")
-            elif sub_choice == "6":
+            elif sub_choice == "7":
                 run_script("tool_all_receivers.py")
 
             if sub_choice != "0":

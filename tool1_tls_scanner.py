@@ -27,6 +27,11 @@ from pcap_recorder import start_pcap_capture, stop_pcap_capture, display_wiresha
 
 console = Console()
 
+# Một số camera nhúng (CPU yếu/không có tăng tốc phần cứng TLS) bắt tay TLS 1.3
+# với ECDSA chậm hơn 2 giây. Timeout=2.0 giây cũ khiến các lần bắt tay chậm bị
+# coi là "không hỗ trợ/đóng" dù thực tế DUT có hỗ trợ, chỉ là phản hồi chậm.
+OPENSSL_TIMEOUT = 6.0
+
 # SOGIS Agreed Cryptographic Mechanisms (ACM) Classification:
 # 'R'  : Recommended (Modern ciphers with AEAD and Forward Secrecy)
 # 'L'  : Legacy (Acceptable under restricted/transitional conditions)
@@ -47,6 +52,9 @@ SOGIS_R_CIPHERS = {
     "ECDHE-RSA-AES256-GCM-SHA384": {"version": "TLSv1.2", "kex": "ECDHE", "enc": "AES-256-GCM", "mac": "AEAD"},
     "ECDHE-RSA-CHACHA20-POLY1305": {"version": "TLSv1.2", "kex": "ECDHE", "enc": "CHACHA20-POLY1305", "mac": "AEAD"},
     "ECDHE-ECDSA-CHACHA20-POLY1305": {"version": "TLSv1.2", "kex": "ECDHE", "enc": "CHACHA20-POLY1305", "mac": "AEAD"},
+    # TLS_AES_128_CCM_SHA256 là bộ mã AEAD chuẩn của TLS 1.3 (RFC 8446), không
+    # phải cipher legacy — trước đây bị xếp nhầm vào SOGIS_LEGACY_CIPHERS.
+    "TLS_AES_128_CCM_SHA256": {"version": "TLSv1.3", "kex": "ECDHE/DHE", "enc": "AES-128-CCM", "mac": "AEAD"},
 }
 
 SOGIS_LEGACY_CIPHERS = {
@@ -58,7 +66,6 @@ SOGIS_LEGACY_CIPHERS = {
     "ECDHE-RSA-AES256-SHA384": {"version": "TLSv1.2", "kex": "ECDHE", "enc": "AES-256-CBC", "mac": "SHA384"},
     "DHE-RSA-AES128-SHA256": {"version": "TLSv1.2", "kex": "DHE", "enc": "AES-128-CBC", "mac": "SHA256"},
     "DHE-RSA-AES256-SHA256": {"version": "TLSv1.2", "kex": "DHE", "enc": "AES-256-CBC", "mac": "SHA256"},
-    "TLS_AES_128_CCM_SHA256": {"version": "TLSv1.3", "kex": "ECDHE/DHE", "enc": "AES-128-CCM", "mac": "AEAD"},
 }
 
 def extract_certificate_info(host: str, port: int) -> Optional[Dict[str, Any]]:
@@ -160,7 +167,7 @@ def test_openssl_cipher(host: str, port: int, cipher: str, tls_flag: str = "", l
             input=b"",
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            timeout=2.0
+            timeout=OPENSSL_TIMEOUT
         )
         out = proc.stdout.decode('utf-8', errors='ignore') + proc.stderr.decode('utf-8', errors='ignore')
         if f"Cipher is {cipher}" in out or f"Cipher    : {cipher}" in out:
@@ -182,7 +189,7 @@ def test_tls13_ciphersuites(host: str, port: int, ciphersuite: str, log: Optiona
             input=b"",
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            timeout=2.0
+            timeout=OPENSSL_TIMEOUT
         )
         out = proc.stdout.decode('utf-8', errors='ignore') + proc.stderr.decode('utf-8', errors='ignore')
         if f"Cipher is {ciphersuite}" in out or f"Cipher    : {ciphersuite}" in out:
@@ -204,7 +211,7 @@ def test_protocol_support(host: str, port: int, proto_flag: str, log: Optional[L
             input=b"",
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            timeout=2.0
+            timeout=OPENSSL_TIMEOUT
         )
         out = proc.stdout.decode('utf-8', errors='ignore') + proc.stderr.decode('utf-8', errors='ignore')
         if "CONNECTED(" in out and "Cipher is" in out and "Cipher is (NONE)" not in out:
@@ -214,7 +221,7 @@ def test_protocol_support(host: str, port: int, proto_flag: str, log: Optional[L
         # For TLS 1.2 on ECDSA-only endpoints (e.g. Oryza/Tiandy port 20001)
         if proto_flag == "-tls1_2":
             cmd_ec = ["openssl", "s_client", "-connect", f"{host}:{port}", "-tls1_2", "-cipher", "ECDHE-ECDSA-AES256-GCM-SHA384"]
-            proc_ec = subprocess.run(cmd_ec, input=b"", stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=2.0)
+            proc_ec = subprocess.run(cmd_ec, input=b"", stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=OPENSSL_TIMEOUT)
             out_ec = proc_ec.stdout.decode('utf-8', errors='ignore') + proc_ec.stderr.decode('utf-8', errors='ignore')
             passed_ec = "CONNECTED(" in out_ec and "Cipher is" in out_ec and "Cipher is (NONE)" not in out_ec
             if log is not None:
@@ -325,7 +332,7 @@ def audit_tls_endpoint(host: str, port: int) -> Dict[str, Any]:
         elif results["protocols"].get("TLSv1.2"):
             cmd_tls.extend(["-tls1_2", "-cipher", "ECDHE-ECDSA-AES256-GCM-SHA384:HIGH"])
         try:
-            proc = subprocess.run(cmd_tls, input=b"", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=3.0)
+            proc = subprocess.run(cmd_tls, input=b"", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=OPENSSL_TIMEOUT)
             out_raw = proc.stdout.decode('utf-8', errors='ignore')
             results["raw_openssl_cmd"] = " ".join(cmd_tls)
             results["raw_openssl_output"] = out_raw.strip()

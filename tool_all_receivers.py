@@ -49,7 +49,7 @@ console = Console()
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pcap_recorder import start_pcap_capture, stop_pcap_capture, display_wireshark_panel, enable_ssl_keylog
-from receiver_daemon import get_active_host_ips
+from receiver_daemon import get_active_host_ips, handle_rtmp_client
 from toolkit_config import CONF_PATH, detect_host_network, get_service_ports, get_target_info, load_config
 
 config = load_config()
@@ -60,6 +60,7 @@ SFTP_PORTS = _sp.get("sftp_receiver", [_sp["ftp_clear"], _sp["sftp_port"]])
 SMTP_PORTS = _sp.get("smtp_receiver", [_sp["smtp_clear"], _sp["smtps"], _sp["smtp_starttls"]])
 PORT_HTTP = int(_sp["alarm_receiver_http"])
 PORT_HTTPS = int(_sp["alarm_receiver_https"])
+PORT_RTMP = int(_sp.get("rtmp_receiver", 1935))
 
 TOOLKIT_DIR = os.path.dirname(os.path.abspath(__file__))
 RSA_KEY_PATH = os.path.join(TOOLKIT_DIR, "host_rsa.key")
@@ -803,7 +804,7 @@ def accept_thread(sock, handler, *args):
             break
 
 def main():
-    all_ports = SFTP_PORTS + SMTP_PORTS + [PORT_HTTP, PORT_HTTPS]
+    all_ports = SFTP_PORTS + SMTP_PORTS + [PORT_HTTP, PORT_HTTPS, PORT_RTMP]
     ensure_firewall_allowed(all_ports)
 
     active_ips = get_active_host_ips()
@@ -862,6 +863,17 @@ def main():
             status_table.add_row(str(p), desc, "[bold green][OK] LISTENING[/bold green]", f"Alarm Server -> URL /alarm -> Port {p}")
         except Exception as e:
             status_table.add_row(str(p), desc, "[bold red][FAIL] ERROR[/bold red]", str(e))
+
+    # Bind RTMP Push
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        s.bind(("0.0.0.0", PORT_RTMP))
+        s.listen(10)
+        active_listeners.append((s, handle_rtmp_client, ()))
+        status_table.add_row(str(PORT_RTMP), "RTMP Push Server", "[bold green][OK] LISTENING[/bold green]", f"Network -> RTMP -> Server Address: rtmp://<host-ip>:{PORT_RTMP}/live/stream")
+    except Exception as e:
+        status_table.add_row(str(PORT_RTMP), "RTMP Push Server", "[bold red][FAIL] ERROR[/bold red]", str(e))
 
     console.print(status_table)
 
