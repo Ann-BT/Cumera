@@ -141,6 +141,54 @@
       opacity: 0.6;
       cursor: not-allowed;
     }
+    /* Where supported, re-skin the native option list itself so the open
+       dropdown matches the app's dark rounded surfaces instead of the
+       browser's own light, square-cornered popup. Browsers without this
+       (Firefox, older Chromium) keep the plain native list — harmless. */
+    @supports (appearance: base-select) {
+      select {
+        appearance: base-select;
+      }
+      select::picker-icon {
+        display: none;
+      }
+      select::picker(select) {
+        appearance: base-select;
+        background-color: #1e1e2e;
+        border: 1px solid rgba(205, 214, 244, 0.14);
+        border-radius: 10px;
+        padding: 4px;
+        margin-top: 4px;
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+        max-height: 280px;
+        overflow-y: auto;
+      }
+      select option {
+        border-radius: 6px;
+        padding: 6px 10px;
+        margin: 1px 0;
+        background-color: transparent;
+        color: #cdd6f4;
+      }
+      select option:hover,
+      select option:focus-visible {
+        background-color: #313244;
+      }
+      select option:checked {
+        background-color: rgba(137, 220, 235, 0.14);
+        color: #89dceb;
+        font-weight: 600;
+      }
+      select optgroup {
+        color: #7f849c;
+        font-style: normal;
+        font-weight: 600;
+        font-size: 10px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        padding: 6px 10px 2px;
+      }
+    }
     select option {
       background-color: #1e1e2e;
       color: #cdd6f4;
