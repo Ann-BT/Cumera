@@ -48,8 +48,10 @@ if __name__ == '__main__' and hasattr(os, 'geteuid') and os.geteuid() != 0:
 sys.stdout.reconfigure(encoding='utf-8')
 console = Console()
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from pcap_recorder import start_pcap_capture, stop_pcap_capture, display_wireshark_panel, enable_ssl_keylog
+TOOLKIT_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, TOOLKIT_DIR)
+import shutil
+from pcap_recorder import start_pcap_capture, stop_pcap_capture, display_wireshark_panel, enable_ssl_keylog, archive_if_exists
 from receiver_daemon import get_active_host_ips
 from toolkit_config import CONF_PATH, detect_host_network, get_service_ports, get_target_info, load_config
 
@@ -59,6 +61,12 @@ _, HOST_IP = detect_host_network(DUT_IP, config)
 _sp = get_service_ports(config)
 SMTP_PORTS = _sp.get("smtp_receiver", [_sp["smtp_clear"], _sp["smtps"], _sp["smtp_starttls"]])
 GLOBAL_PCAP_FILE = ""
+
+custom_authmech = config.get("evidence_authmech_dir") or (
+    os.path.join(config.get("evidence_base_dir", ""), "AuthMech") if config.get("evidence_base_dir") else None
+)
+EVIDENCE_DIR = custom_authmech or os.path.join(TOOLKIT_DIR, "captures", "evidence", "AuthMech")
+os.makedirs(EVIDENCE_DIR, exist_ok=True)
 
 def ensure_firewall_allowed(ports):
     try:
@@ -535,6 +543,14 @@ def main():
             try: s.close()
             except: pass
         stop_pcap_capture(pcap_proc)
+        if GLOBAL_PCAP_FILE and os.path.exists(GLOBAL_PCAP_FILE):
+            dst_pcap = os.path.join(EVIDENCE_DIR, "AuthMech-SMTP.pcap")
+            try:
+                archive_if_exists(dst_pcap)
+                shutil.copy2(GLOBAL_PCAP_FILE, dst_pcap)
+                console.print(f"[bold green][+] Đã lưu bằng chứng PCAP vào thư mục Bằng chứng: {dst_pcap}[/bold green]")
+            except Exception as e:
+                console.print(f"[yellow][!] Không copy được PCAP vào thư mục Bằng chứng ({e}). Bản gốc vẫn còn tại: {GLOBAL_PCAP_FILE}[/yellow]")
 
 if __name__ == '__main__':
     main()
