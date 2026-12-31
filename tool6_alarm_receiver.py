@@ -42,10 +42,10 @@ PORT_HTTPS = int(_sp["alarm_receiver_https"])
 GLOBAL_PCAP_FILE = ""
 EVENT_RECEIVED = threading.Event()
 
-custom_authmech = config.get("evidence_authmech_dir") or (
-    os.path.join(config.get("evidence_base_dir", ""), "AuthMech") if config.get("evidence_base_dir") else None
+custom_commech = config.get("evidence_commech_dir") or (
+    os.path.join(config.get("evidence_base_dir", ""), "ComMech") if config.get("evidence_base_dir") else None
 )
-EVIDENCE_DIR = custom_authmech or os.path.join(TOOLKIT_DIR, "captures", "evidence", "AuthMech")
+EVIDENCE_DIR = custom_commech or os.path.join(TOOLKIT_DIR, "captures", "evidence", "ComMech")
 os.makedirs(EVIDENCE_DIR, exist_ok=True)
 
 def ensure_firewall_allowed(ports):
@@ -272,7 +272,7 @@ def main():
             except: pass
         stop_pcap_capture(pcap_proc)
         if GLOBAL_PCAP_FILE and os.path.exists(GLOBAL_PCAP_FILE):
-            dst_pcap = os.path.join(EVIDENCE_DIR, "AuthMech-Alarm.pcap")
+            dst_pcap = os.path.join(EVIDENCE_DIR, "ComMech-Alarm.pcap")
             try:
                 archive_if_exists(dst_pcap)
                 shutil.copy2(GLOBAL_PCAP_FILE, dst_pcap)
