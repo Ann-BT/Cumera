@@ -199,6 +199,17 @@
       background-color: #1e1e2e;
       color: #cdd6f4;
     }
+    /* Compact inline selects used inside a bordered toolbar "pill"
+       (e.g. the Phân loại / Xác thực filters): the pill itself already
+       draws the border + radius, so the select must sit flush inside it
+       with no radius/background of its own, and a smaller, tighter arrow
+       instead of the boxed-select spacing from the base `select` rule. */
+    select.select-pill {
+      border-radius: 0 !important;
+      background-size: 10px;
+      background-position: right 0 center;
+      padding: 0 1.05rem 0 0 !important;
+    }
     /* Typography & Terminal styling */
     .font-terminal {
       font-family: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", "Fira Code", Menlo, Monaco, Consolas, monospace;
@@ -1477,9 +1488,9 @@
           <div class="flex flex-wrap items-center justify-between gap-2.5 bg-[#14171f] border border-white/10 p-2.5 rounded">
             <h2 class="text-xs font-bold uppercase tracking-wider text-white shrink-0">Phương thức Xác thực (AuthMech)</h2>
             <div class="flex items-center gap-2 flex-wrap">
-              <div class="flex items-center gap-1.5 bg-[#10141f] px-2 py-1 rounded border border-white/10">
+              <div class="flex items-center gap-1.5 bg-[#10141f] px-2 py-1 rounded-lg border border-white/10">
                 <span class="text-[11px] text-[#848c9e] whitespace-nowrap">Xác thực:</span>
-                <select id="authmech_global_auth" class="bg-transparent text-xs text-indigo-300 font-mono outline-none cursor-pointer">
+                <select id="authmech_global_auth" class="select-pill bg-transparent text-xs text-indigo-300 font-mono outline-none cursor-pointer">
                   <option value="auto" selected>Auto</option>
                   <option value="digest-md5">Digest MD5</option>
                   <option value="digest-sha256">Digest SHA-256</option>
@@ -1535,9 +1546,9 @@
           <div class="flex flex-wrap items-center justify-between gap-2.5 bg-[#14171f] border border-white/10 p-2.5 rounded">
             <h2 class="text-xs font-bold uppercase tracking-wider text-white shrink-0">Dịch vụ Truyền thông (ComMech)</h2>
             <div class="flex items-center gap-2 flex-wrap">
-              <div class="flex items-center gap-1.5 bg-[#10141f] px-2 py-1 rounded border border-white/10">
+              <div class="flex items-center gap-1.5 bg-[#10141f] px-2 py-1 rounded-lg border border-white/10">
                 <span class="text-[11px] text-[#848c9e] whitespace-nowrap">Phân loại:</span>
-                <select id="commech_view_filter" onchange="filterComMechRows()" class="bg-transparent text-xs text-teal-300 font-mono outline-none cursor-pointer" title="Lọc hiển thị danh mục ComMech theo thể loại">
+                <select id="commech_view_filter" onchange="filterComMechRows()" class="select-pill bg-transparent text-xs text-teal-300 font-mono outline-none cursor-pointer" title="Lọc hiển thị danh mục ComMech theo thể loại">
                   <option value="all" selected>Tất cả thể loại</option>
                   <option value="storage">Lưu trữ (SFTP / FTPS / FTP / SMB)</option>
                   <option value="mail">Thư điện tử (SMTPS / STARTTLS)</option>
@@ -1545,9 +1556,9 @@
                   <option value="mgmt">Quản trị (Syslog / SNMP / MQTT)</option>
                 </select>
               </div>
-              <div class="flex items-center gap-1.5 bg-[#10141f] px-2 py-1 rounded border border-white/10">
+              <div class="flex items-center gap-1.5 bg-[#10141f] px-2 py-1 rounded-lg border border-white/10">
                 <span class="text-[11px] text-[#848c9e] whitespace-nowrap">Xác thực:</span>
-                <select id="commech_global_auth" class="bg-transparent text-xs text-blue-300 font-mono outline-none cursor-pointer">
+                <select id="commech_global_auth" class="select-pill bg-transparent text-xs text-blue-300 font-mono outline-none cursor-pointer">
                   <option value="auto" selected>Auto</option>
                   <option value="digest-md5">Digest MD5</option>
                   <option value="digest-sha256">Digest SHA-256</option>
