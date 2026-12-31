@@ -210,6 +210,18 @@
       background-position: right 0 center;
       padding: 0 1.05rem 0 0 !important;
     }
+    /* The select itself has no border/radius of its own (its pill wrapper
+       draws both), so let the wrapper show the focus highlight instead of
+       the global square `select:focus` ring, which would clash with the
+       pill's rounded corners. */
+    select.select-pill:focus {
+      box-shadow: none !important;
+      border-color: transparent !important;
+    }
+    .pill-select-wrap:focus-within {
+      border-color: #89dceb !important;
+      box-shadow: 0 0 0 2px rgba(137, 220, 235, 0.3);
+    }
     /* Typography & Terminal styling */
     .font-terminal {
       font-family: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", "Fira Code", Menlo, Monaco, Consolas, monospace;
@@ -1488,7 +1500,7 @@
           <div class="flex flex-wrap items-center justify-between gap-2.5 bg-[#14171f] border border-white/10 p-2.5 rounded">
             <h2 class="text-xs font-bold uppercase tracking-wider text-white shrink-0">Phương thức Xác thực (AuthMech)</h2>
             <div class="flex items-center gap-2 flex-wrap">
-              <div class="flex items-center gap-1.5 bg-[#10141f] px-2 py-1 rounded-lg border border-white/10">
+              <div class="pill-select-wrap flex items-center gap-1.5 bg-[#10141f] px-2 py-1 rounded-lg border border-white/10">
                 <span class="text-[11px] text-[#848c9e] whitespace-nowrap">Xác thực:</span>
                 <select id="authmech_global_auth" class="select-pill bg-transparent text-xs text-indigo-300 font-mono outline-none cursor-pointer">
                   <option value="auto" selected>Auto</option>
@@ -1546,7 +1558,7 @@
           <div class="flex flex-wrap items-center justify-between gap-2.5 bg-[#14171f] border border-white/10 p-2.5 rounded">
             <h2 class="text-xs font-bold uppercase tracking-wider text-white shrink-0">Dịch vụ Truyền thông (ComMech)</h2>
             <div class="flex items-center gap-2 flex-wrap">
-              <div class="flex items-center gap-1.5 bg-[#10141f] px-2 py-1 rounded-lg border border-white/10">
+              <div class="pill-select-wrap flex items-center gap-1.5 bg-[#10141f] px-2 py-1 rounded-lg border border-white/10">
                 <span class="text-[11px] text-[#848c9e] whitespace-nowrap">Phân loại:</span>
                 <select id="commech_view_filter" onchange="filterComMechRows()" class="select-pill bg-transparent text-xs text-teal-300 font-mono outline-none cursor-pointer" title="Lọc hiển thị danh mục ComMech theo thể loại">
                   <option value="all" selected>Tất cả thể loại</option>
@@ -1556,7 +1568,7 @@
                   <option value="mgmt">Quản trị (Syslog / SNMP / MQTT)</option>
                 </select>
               </div>
-              <div class="flex items-center gap-1.5 bg-[#10141f] px-2 py-1 rounded-lg border border-white/10">
+              <div class="pill-select-wrap flex items-center gap-1.5 bg-[#10141f] px-2 py-1 rounded-lg border border-white/10">
                 <span class="text-[11px] text-[#848c9e] whitespace-nowrap">Xác thực:</span>
                 <select id="commech_global_auth" class="select-pill bg-transparent text-xs text-blue-300 font-mono outline-none cursor-pointer">
                   <option value="auto" selected>Auto</option>
