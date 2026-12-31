@@ -93,8 +93,8 @@ def main():
     console.print(status_table)
 
     active_ips = get_active_host_ips()
-    primary_ip = active_ips[0][0] if active_ips else HOST_IP
-    ip_list_str = ", ".join([f"{ip} ({dev})" for ip, dev in active_ips])
+    primary_ip = HOST_IP if HOST_IP and HOST_IP != "127.0.0.1" else (active_ips[0][0] if active_ips else HOST_IP)
+    ip_list_str = ", ".join([f"{ip} ({dev})" for ip, dev in active_ips]) or primary_ip
 
     print(f"\n[!] HƯỚNG DẪN CẤU HÌNH TRÊN CAMERA:")
     print(f"    1. Vào mục       : Network -> Advanced -> RTMP -> Tích [Enable]")

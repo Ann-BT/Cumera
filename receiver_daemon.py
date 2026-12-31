@@ -96,20 +96,36 @@ else:
 def get_active_host_ips() -> List[Tuple[str, str]]:
     """Lấy danh sách toàn bộ các IP đang hoạt động trên máy tính (Wi-Fi, Ethernet)."""
     ips = []
-    try:
-        res = subprocess.run(["ip", "-4", "-o", "addr", "show", "up"], capture_output=True, text=True)
-        if res.returncode == 0:
-            for line in res.stdout.splitlines():
-                parts = line.strip().split()
-                if len(parts) >= 4:
-                    iface = parts[1]
-                    if iface == "lo" or iface.startswith(("docker", "veth")):
-                        continue
-                    ip_cidr = parts[3]
-                    ip = ip_cidr.split("/")[0]
-                    ips.append((ip, iface))
-    except Exception:
-        pass
+    if sys.platform == "win32":
+        try:
+            extra_kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+            res = subprocess.run(["ipconfig"], capture_output=True, text=True, **extra_kw)
+            if res.returncode == 0:
+                current_iface = "unknown"
+                for raw_line in res.stdout.splitlines():
+                    if raw_line and not raw_line.startswith((" ", "\t")) and ":" in raw_line:
+                        current_iface = raw_line.split(":", 1)[0].strip()
+                    elif "IPv4" in raw_line and ":" in raw_line:
+                        ip = raw_line.split(":", 1)[1].strip()
+                        if ip and not ip.startswith("169.254.") and ip != "127.0.0.1":
+                            ips.append((ip, current_iface))
+        except Exception:
+            pass
+    else:
+        try:
+            res = subprocess.run(["ip", "-4", "-o", "addr", "show", "up"], capture_output=True, text=True)
+            if res.returncode == 0:
+                for line in res.stdout.splitlines():
+                    parts = line.strip().split()
+                    if len(parts) >= 4:
+                        iface = parts[1]
+                        if iface == "lo" or iface.startswith(("docker", "veth")):
+                            continue
+                        ip_cidr = parts[3]
+                        ip = ip_cidr.split("/")[0]
+                        ips.append((ip, iface))
+        except Exception:
+            pass
     if not ips:
         ips.append(("127.0.0.1", "lo"))
     return ips

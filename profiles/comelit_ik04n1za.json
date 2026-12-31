@@ -9,7 +9,7 @@
     "00:25:29:4A:9F:3C",
     "00:25:29:4C:96:17"
   ],
-  "evidence_base_dir": "C:\\Users\\User\\Desktop\\PSI\\26092901 - HS-D071WL\\Bằng chứng",
+  "evidence_base_dir": "C:\\Users\\User\\Desktop\\PSI\\26092902 - HS-T057WL\\Bằng chứng",
   "firmware_config": {
     "base_dir": "/home/merlin/PSI/26111704 - IK04N1ZA",
     "new": "Test version/IE_AI_UI1F_S4-C-4MP_532.60529_ec71763bf8_20261106.160527_IT19.pkg",
@@ -18,7 +18,7 @@
     "note": "Thư mục 'dummy FW' và 'old version' còn chứa thêm bản cho biến thể E3B-A-8MP — kiểm tra đúng biến thể phần cứng trước khi dùng cho test downgrade/upgrade."
   },
   "target_camera": {
-    "ip": "192.168.99.144",
+    "ip": "192.168.99.249",
     "model": "Comelit",
     "firmware": "532.60529",
     "username": "admin",
@@ -87,7 +87,8 @@
     "push_notify_tcp": 8080,
     "multicast_discovery_send_udp": 9407,
     "multicast_discovery_recv_udp": 23456,
-    "multicast_discovery_group": "234.55.55.56"
+    "multicast_discovery_group": "234.55.55.56",
+    "rtmp_receiver": 1935
   },
   "baseline_declaration": {
     "tls_version_expected": "TLSv1.3",
